@@ -15,15 +15,22 @@ try
     await TestQwenAsync("3", "qwen4-35b-a3b", "Qwen4Response.json", 20);
     await TestQwenAsync("4", "glm-5.4", "Glm5.4Response.json", null, jpeg: true);
     await TestQwenAsync("4", "glm-5.4", "Glm5.4Response.json", 20);
+    foreach (var effort in new[] { "low", "medium", "high" })
+    {
+        await TestQwenAsync("2", "qwen3.6-35b-a3b", "Qwen3.6Response.json", null, reasoningEffort: effort);
+        await TestQwenAsync("3", "qwen4-35b-a3b", "Qwen4Response.json", null, reasoningEffort: effort);
+        await TestQwenAsync("4", "glm-5.4", "Glm5.4Response.json", null, reasoningEffort: effort);
+    }
     await TestQwenErrorAsync("qwen4-35b-a3b", "Qwen4Response.json");
     await TestQwenErrorAsync("glm-5.4", "Glm5.4Response.json");
+    await TestReasoningErrorAsync();
     await TestResponseCollisionsAsync();
     await TestResponseSecretAsync();
     await TestCancellationAsync();
     TestValidation();
     await TestVisionAsync();
     await TestMenuAsync();
-    Console.WriteLine("Passed: Qwen3.6, Qwen4 and GLM mocked requests (TopK enabled and disabled), API errors, response collisions, secret protection, cancellation, validation, Vision, and interactive menu.");
+    Console.WriteLine("Passed: Qwen3.6, Qwen4 and GLM mocked requests (TopK and reasoning settings), API errors, response collisions, secret protection, cancellation, validation, Vision, and interactive menu.");
     Console.WriteLine("Qwen4 and GLM image support was not tested against the real API.");
 }
 finally
@@ -38,7 +45,7 @@ static void Assert(bool condition, string message)
         throw new Exception(message);
 }
 
-static async Task TestQwenAsync(string choice, string modelId, string responseFile, int? topK, bool jpeg = false)
+static async Task TestQwenAsync(string choice, string modelId, string responseFile, int? topK, bool jpeg = false, string? reasoningEffort = null)
 {
     var response = JsonSerializer.Serialize(new { choices = new[] { new { message = new { content = $"recognized text from {modelId}" } } } });
     var handler = new MockHandler(HttpStatusCode.OK, response);
@@ -52,7 +59,7 @@ static async Task TestQwenAsync(string choice, string modelId, string responseFi
     Assert(selectedModel.ModelId == modelId, "Menu selected the wrong model.");
     var temperature = modelId == "glm-5.4" ? 0.0 : 0.25;
     var topP = modelId == "glm-5.4" ? 1.0 : 0.75;
-    var service = new YandexQwenOcrService(client, "folder", "test-key", selectedModel.ModelId, temperature, topP, topK);
+    var service = new YandexQwenOcrService(client, "folder", "test-key", selectedModel.ModelId, temperature, topP, topK, reasoningEffort);
 
     Assert(await service.RecognizeAsync(imagePath) == $"recognized text from {modelId}", "Model response text changed.");
     Assert(await File.ReadAllTextAsync(responseFile) == response, "Qwen response was not saved.");
@@ -75,6 +82,9 @@ static async Task TestQwenAsync(string choice, string modelId, string responseFi
     Assert(root.TryGetProperty("top_k", out var value) == topK.HasValue, "Incorrect top_k presence.");
     if (topK.HasValue)
         Assert(value.GetInt32() == topK, "Incorrect top_k value.");
+    Assert(root.TryGetProperty("reasoning_effort", out var effort) == (reasoningEffort is not null), "Incorrect reasoning_effort presence.");
+    if (reasoningEffort is not null)
+        Assert(effort.GetString() == reasoningEffort, "Incorrect reasoning_effort value.");
     var message = root.GetProperty("messages")[0];
     Assert(message.GetProperty("role").GetString() == "user", "Qwen message role changed.");
     var content = message.GetProperty("content");
@@ -121,6 +131,26 @@ static async Task TestQwenErrorAsync(string modelId, string responseFile)
         "Error response overwrote another model's response.");
     Assert((await File.ReadAllTextAsync("Qwen3.6Response.json")).Contains("qwen3.6-35b-a3b"),
         "Qwen4 error overwrote the Qwen3.6 response.");
+}
+
+static async Task TestReasoningErrorAsync()
+{
+    const string body = """{"error":{"message":"reasoning_effort unsupported"}}""";
+    var handler = new MockHandler(HttpStatusCode.BadRequest, body);
+    using var client = new HttpClient(handler);
+    var service = new YandexQwenOcrService(client, "folder", "test-key", "qwen4-35b-a3b", 0, 1, reasoningEffort: "high");
+    try
+    {
+        await service.RecognizeAsync("test.png");
+        throw new Exception("Expected API failure.");
+    }
+    catch (HttpRequestException ex)
+    {
+        Assert(ex.StatusCode == HttpStatusCode.BadRequest && ex.Message.Contains("reasoning_effort unsupported"),
+            "Reasoning API error details missing.");
+    }
+    Assert(handler.Count == 1, "The model retried without the configured reasoning effort.");
+    Assert(await File.ReadAllTextAsync("Qwen4Response.json") == body, "Reasoning error response was not saved.");
 }
 
 static async Task TestResponseCollisionsAsync()
@@ -196,6 +226,18 @@ static void TestValidation()
         ExpectOutOfRange(() => new YandexQwenOcrService(client, "folder", "test-key", "qwen3.6-35b-a3b", 0, value), "topP");
     foreach (var value in new[] { 0, -1, int.MinValue })
         ExpectOutOfRange(() => new YandexQwenOcrService(client, "folder", "test-key", "qwen3.6-35b-a3b", 0, 1, value), "topK");
+    foreach (var value in new[] { "", "none", "Low", " high ", "1" })
+    {
+        try
+        {
+            _ = new YandexQwenOcrService(client, "folder", "test-key", "qwen3.6-35b-a3b", 0, 1, reasoningEffort: value);
+            throw new Exception($"Expected reasoning effort validation failure: {value}");
+        }
+        catch (ArgumentException ex)
+        {
+            Assert(ex.ParamName == "reasoningEffort", "Unexpected invalid parameter.");
+        }
+    }
     _ = new YandexQwenOcrService(client, "folder", "test-key", "qwen3.6-35b-a3b", 0, 0, 1);
     _ = new YandexQwenOcrService(client, "folder", "test-key", "qwen4-35b-a3b", 1, 1, int.MaxValue);
     try
@@ -239,7 +281,8 @@ static async Task TestVisionAsync()
         && root.GetProperty("content").GetString() == Convert.ToBase64String(await File.ReadAllBytesAsync("test.png"))
         && root.GetProperty("languageCodes")[0].GetString() == "ru"
         && root.GetProperty("languageCodes")[1].GetString() == "en"
-        && !root.TryGetProperty("top_p", out _) && !root.TryGetProperty("top_k", out _), "Vision payload changed.");
+        && !root.TryGetProperty("top_p", out _) && !root.TryGetProperty("top_k", out _)
+        && !root.TryGetProperty("reasoning_effort", out _), "Vision payload changed.");
 }
 
 static async Task TestMenuAsync()
@@ -280,6 +323,7 @@ static async Task TestMenuAsync()
         && result.Output.Contains("QWEN3.6-35B-A3B")
         && result.Output.Split("QWEN4-35B-A3B").Length == 3 && result.Output.Contains("Temperature: 0.0")
         && result.Output.Contains("TopP: 1.0") && result.Output.Contains("TopK: disabled")
+        && result.Output.Contains("ReasoningEffort: not set (API default)")
         && result.Output.Contains($"4. GLM 5.4{Environment.NewLine}")
         && result.Output.Contains($"================================{Environment.NewLine}GLM 5.4{Environment.NewLine}================================")
         && result.Output.Contains("Recognizing handwritten text...")
@@ -289,7 +333,7 @@ static async Task TestMenuAsync()
     result = await RunAsync("""{"Temperature":0.0,"TopP":1.0,"TopK":null}""", "4\n0\n");
     var newline = Environment.NewLine;
     Assert(result.Output.Contains($"================================{newline}GLM 5.4{newline}================================{newline}{newline}"
-        + $"Temperature: 0.0{newline}TopP: 1.0{newline}TopK: disabled{newline}{newline}Recognizing handwritten text...")
+        + $"Temperature: 0.0{newline}TopP: 1.0{newline}TopK: disabled{newline}ReasoningEffort: not set (API default){newline}{newline}Recognizing handwritten text...")
         && result.Output.Split("HANDWRITTEN TEXT RECOGNITION").Length == 3
         && result.Error.Contains("Image file not found:"), "GLM display or return to menu changed.");
     result = await RunAsync("""{"Temperature":0.0,"TopP":1.0,"TopK":null}""", "0\n", 0);
@@ -310,6 +354,24 @@ static async Task TestMenuAsync()
     Assert(result.Error.Contains("Qwen:TopP"), "Missing TopP accepted.");
     result = await RunAsync("""{"Temperature":0,"TopP":1}""", "2\n0\n");
     Assert(result.Error.Contains("Qwen:TopK"), "Missing TopK accepted.");
+    foreach (var effort in new[] { "low", "medium", "high" })
+    {
+        result = await RunAsync($$"""{"Temperature":0,"TopP":1,"TopK":null,"ReasoningEffort":"{{effort}}"}""", "2\n0\n");
+        Assert(result.Output.Contains($"ReasoningEffort: {effort}") && result.Error.Contains("Image file not found:"),
+            $"ReasoningEffort was not displayed: {effort}");
+    }
+    result = await RunAsync("""{"Temperature":0,"TopP":1,"TopK":null,"ReasoningEffort":null}""", "2\n0\n");
+    Assert(result.Output.Contains("ReasoningEffort: not set (API default)") && result.Error.Contains("Image file not found:"),
+        "Null ReasoningEffort was not displayed.");
+    foreach (var value in new[] { "\"\"", "\"none\"", "\"LOW\"", "\" low \"", "0", "true", "[]", "{}" })
+    {
+        result = await RunAsync($$"""{"Temperature":0,"TopP":1,"TopK":null,"ReasoningEffort":{{value}}}""", "2\n0\n");
+        Assert(result.Error.Contains("Qwen:ReasoningEffort") && !result.Error.Contains("Image file not found:"),
+            $"Invalid ReasoningEffort accepted: {value}");
+    }
+    result = await RunAsync("""{"Temperature":0,"TopP":1,"TopK":null,"ReasoningEffort":true}""", "1\n0\n");
+    Assert(result.Error.Contains("Image file not found:") && !result.Error.Contains("Qwen:ReasoningEffort"),
+        "ReasoningEffort affected Vision.");
 }
 
 sealed class MockHandler(HttpStatusCode status, string response) : HttpMessageHandler

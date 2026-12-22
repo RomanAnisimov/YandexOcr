@@ -62,10 +62,19 @@ try
                         throw new InvalidOperationException("Qwen:TopK must be null or a positive integer.");
                     int? topK = topKSetting.ValueKind == JsonValueKind.Null ? null : topKSetting.GetInt32();
 
-                    var qwenService = new YandexQwenOcrService(httpClient, folderId, apiKey, model.ModelId, temperature, topP, topK);
+                    string? reasoningEffort = null;
+                    if (qwen.TryGetProperty("ReasoningEffort", out var reasoningSetting))
+                    {
+                        if (reasoningSetting.ValueKind is not (JsonValueKind.Null or JsonValueKind.String))
+                            throw new InvalidOperationException("Qwen:ReasoningEffort must be null, \"low\", \"medium\", or \"high\".");
+                        reasoningEffort = reasoningSetting.GetString();
+                    }
+
+                    var qwenService = new YandexQwenOcrService(httpClient, folderId, apiKey, model.ModelId, temperature, topP, topK, reasoningEffort);
                     Console.WriteLine($"Temperature: {temperatureSetting.GetRawText()}");
                     Console.WriteLine($"TopP: {topPSetting.GetRawText()}");
                     Console.WriteLine(topK is null ? "TopK: disabled" : $"TopK: {topK} (experimental)");
+                    Console.WriteLine($"ReasoningEffort: {reasoningEffort ?? "not set (API default)"}");
                     Console.WriteLine();
                     Console.WriteLine("Recognizing handwritten text...");
                     Console.WriteLine();

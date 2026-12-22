@@ -21,15 +21,19 @@ Both Qwen models and GLM 5.4 share these sampling settings, which do not affect 
 "Qwen": {
   "Temperature": 0.0,
   "TopP": 1.0,
-  "TopK": null
+  "TopK": null,
+  "ReasoningEffort": null
 }
 ```
 
 - `Temperature` controls sampling randomness; use a finite number from 0.0 to 1.0, inclusive.
 - `TopP` controls nucleus sampling, limiting candidates by cumulative probability; use a finite number from 0.0 to 1.0, inclusive. The application uses this range as a provisional validation constraint: the Yandex API reference could not be accessed to independently confirm its bounds.
 - `TopK` limits the number of candidate tokens. It is **experimental**: support for `top_k` with either Qwen model or GLM 5.4 through Yandex AI Studio Chat Completions has not been confirmed. Use `null` to disable it and omit it from the request (the default), or a positive 32-bit integer to send it. The API may reject or ignore it; requests are not retried without it.
+- `ReasoningEffort` optionally sends `reasoning_effort` as `"low"`, `"medium"`, or `"high"`. Omit the setting or use `null` to omit the request property and leave behavior to the API. These levels request reasoning depth; neither `null` nor `"low"` is a command to disable thinking. Support and effect are model-specific, so the API may reject or ignore a level. The application does not retry or silently change the setting.
 
-All three properties must be present. Invalid values are reported, not clamped or replaced. For `dotnet run`, edit `YandexOcr\appsettings.json` before running; the build copies it to the output directory. To change it without rebuilding, edit `appsettings.json` next to the executable and restart the application. The configuration is read once per application run. Changing sampling parameters does not guarantee better OCR accuracy.
+The three sampling properties must be present; `ReasoningEffort` is optional. Invalid values are reported, not clamped or replaced. For `dotnet run`, edit `YandexOcr\appsettings.json` before running; the build copies it to the output directory. To change it without rebuilding, edit `appsettings.json` next to the executable and restart the application. The configuration is read once per application run. Changing sampling parameters does not guarantee better OCR accuracy.
+
+Yandex's [recorded model catalog](https://github.com/yandex-ai-studio/opencode-plugin-yandex-ai-studio/blob/master/test/fixtures/aistudio/generated/models-codex.json), captured on [2026-12-09](https://github.com/yandex-ai-studio/opencode-plugin-yandex-ai-studio/blob/master/test/fixtures/aistudio/README.md), lists Qwen3.6 levels `none`, `medium`, and `high` (`none` is described as disabling reasoning), and GLM 5.4 levels `low`, `medium`, `high`, and `max`. Qwen4 is absent from that catalog. It is a historical snapshot from a different AI Studio endpoint, not proof of behavior on this application's endpoint. This application deliberately supports neither `none` nor `max`; it does not offer a way to disable thinking. The full [Yandex reasoning documentation](https://aistudio.yandex.ru/docs/en/ai-studio/concepts/generation/chain-of-thought.html) was CAPTCHA-blocked, so model-specific effects could not be confirmed.
 
 Yandex's [SDK extra-query example](https://github.com/yandex-cloud/yandex-ai-studio-sdk/blob/master/examples/sync/chat/extra_query.py) illustrates `top_p` and `top_k`, but does not establish model-specific support or validate the allowed values. GLM 5.4 support for `temperature`, `top_p`, and `top_k` through this endpoint could not be confirmed; the Yandex API documentation was unavailable behind a CAPTCHA when checked. The application sends the configured values unchanged and reports any rejection.
 

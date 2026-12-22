@@ -27,8 +27,9 @@ public sealed class YandexQwenOcrService
     private readonly double temperature;
     private readonly double topP;
     private readonly int? topK;
+    private readonly string? reasoningEffort;
 
-    public YandexQwenOcrService(HttpClient httpClient, string folderId, string apiKey, string modelId, double temperature, double topP, int? topK = null)
+    public YandexQwenOcrService(HttpClient httpClient, string folderId, string apiKey, string modelId, double temperature, double topP, int? topK = null, string? reasoningEffort = null)
     {
         ArgumentNullException.ThrowIfNull(httpClient);
         ArgumentException.ThrowIfNullOrWhiteSpace(folderId);
@@ -46,6 +47,8 @@ public sealed class YandexQwenOcrService
             throw new ArgumentOutOfRangeException(nameof(topP), "Qwen:TopP must be a number between 0.0 and 1.0, inclusive.");
         if (topK is <= 0)
             throw new ArgumentOutOfRangeException(nameof(topK), "Qwen:TopK must be null or a positive integer.");
+        if (reasoningEffort is not (null or "low" or "medium" or "high"))
+            throw new ArgumentException("Qwen:ReasoningEffort must be null, \"low\", \"medium\", or \"high\".", nameof(reasoningEffort));
         this.httpClient = httpClient;
         this.folderId = folderId;
         this.apiKey = apiKey;
@@ -54,6 +57,7 @@ public sealed class YandexQwenOcrService
         this.temperature = temperature;
         this.topP = topP;
         this.topK = topK;
+        this.reasoningEffort = reasoningEffort;
     }
 
     public async Task<string> RecognizeAsync(string imagePath, CancellationToken cancellationToken = default)
@@ -70,6 +74,7 @@ public sealed class YandexQwenOcrService
             temperature,
             top_p = topP,
             top_k = topK,
+            reasoning_effort = reasoningEffort,
             messages = new[]
             {
                 new
