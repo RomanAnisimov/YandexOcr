@@ -1,8 +1,8 @@
 # Yandex handwriting recognition comparison
 
-This .NET 10 console application lets you select Yandex Vision OCR, Qwen3.6-35B-A3B, or Qwen4-35B-A3B to recognize a local JPEG or PNG image. The existing Vision request uses the `handwritten` model.
+This .NET 10 console application lets you select Yandex Vision OCR, Qwen3.6-35B-A3B, Qwen4-35B-A3B, or GLM 5.4 to recognize a local JPEG or PNG image. The existing Vision request uses the `handwritten` model.
 
-Qwen4 image input support through Yandex AI Studio has not been verified. A mocked test does not establish support; if the API rejects an image, the application reports the API error without falling back to another model.
+Qwen4 and GLM 5.4 image input support through Yandex AI Studio has not been verified. A mocked test does not establish support; if the API rejects an image, the application reports the HTTP status and API error without falling back to another model.
 
 1. Use a Yandex Cloud API key with permission to use both Vision OCR and the Qwen model in the configured folder. Do not commit real credentials. The current program uses values hardcoded in `Program.cs`; `YandexOcr.ApiKey` in `YandexOcr\appsettings.json` is used only if the hardcoded API key is empty. The program does not currently read `YANDEX_OCR_API_KEY`.
 
@@ -13,9 +13,9 @@ Qwen4 image input support through Yandex AI Studio has not been verified. A mock
    dotnet run --project .\YandexOcr
    ```
 
-Choose a model from the menu, or enter `0` to exit. After each attempt, the menu reappears. Vision prints its HTTP status and saves its complete response as `<image-name>.json` in the current working directory. Qwen3.6 and Qwen4 save responses as `Qwen3.6Response.json` and `Qwen4Response.json`, respectively. Each file is overwritten on a new response, including API errors; responses containing the API key are not saved. To avoid collisions with Vision output, images named `Qwen3.6Response` or `Qwen4Response` cannot be used. A failed attempt sets a nonzero exit status but does not prevent further selections. The responses may contain sensitive image text; protect them accordingly. Requests send the image to Yandex Cloud and may incur charges.
+Choose a model from the menu, or enter `0` to exit. After each attempt, the menu reappears. Vision prints its HTTP status and saves its complete response as `<image-name>.json` in the current working directory. Qwen3.6, Qwen4, and GLM 5.4 save responses as `Qwen3.6Response.json`, `Qwen4Response.json`, and `Glm5.4Response.json`, respectively. Each file is overwritten on a new response from that model, including API errors; responses containing the API key are not saved. To avoid collisions with Vision output, images named `Qwen3.6Response`, `Qwen4Response`, or `Glm5.4Response` cannot be used. A failed attempt sets a nonzero exit status but does not prevent further selections. The responses may contain sensitive image text; protect them accordingly. Requests send the image to Yandex Cloud and may incur charges.
 
-Both Qwen models share these sampling settings, which do not affect Vision OCR:
+Both Qwen models and GLM 5.4 share these sampling settings, which do not affect Vision OCR:
 
 ```json
 "Qwen": {
@@ -27,11 +27,11 @@ Both Qwen models share these sampling settings, which do not affect Vision OCR:
 
 - `Temperature` controls sampling randomness; use a finite number from 0.0 to 1.0, inclusive.
 - `TopP` controls nucleus sampling, limiting candidates by cumulative probability; use a finite number from 0.0 to 1.0, inclusive. The application uses this range as a provisional validation constraint: the Yandex API reference could not be accessed to independently confirm its bounds.
-- `TopK` limits the number of candidate tokens. It is **experimental**: support for `top_k` with either Qwen model through Yandex AI Studio Chat Completions has not been confirmed. Use `null` to disable it and omit it from the request (the default), or a positive 32-bit integer to send it. The API may reject or ignore it; requests are not retried without it.
+- `TopK` limits the number of candidate tokens. It is **experimental**: support for `top_k` with either Qwen model or GLM 5.4 through Yandex AI Studio Chat Completions has not been confirmed. Use `null` to disable it and omit it from the request (the default), or a positive 32-bit integer to send it. The API may reject or ignore it; requests are not retried without it.
 
 All three properties must be present. Invalid values are reported, not clamped or replaced. For `dotnet run`, edit `YandexOcr\appsettings.json` before running; the build copies it to the output directory. To change it without rebuilding, edit `appsettings.json` next to the executable and restart the application. The configuration is read once per application run. Changing sampling parameters does not guarantee better OCR accuracy.
 
-Yandex's [SDK extra-query example](https://github.com/yandex-cloud/yandex-ai-studio-sdk/blob/master/examples/sync/chat/extra_query.py) illustrates `top_p` and `top_k`, but does not establish model-specific support or validate the allowed values.
+Yandex's [SDK extra-query example](https://github.com/yandex-cloud/yandex-ai-studio-sdk/blob/master/examples/sync/chat/extra_query.py) illustrates `top_p` and `top_k`, but does not establish model-specific support or validate the allowed values. GLM 5.4 support for `temperature`, `top_p`, and `top_k` through this endpoint could not be confirmed; the Yandex API documentation was unavailable behind a CAPTCHA when checked. The application sends the configured values unchanged and reports any rejection.
 
 Run the dependency-free mocked HTTP and menu tests with:
 

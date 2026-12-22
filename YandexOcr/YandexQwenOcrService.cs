@@ -37,7 +37,8 @@ public sealed class YandexQwenOcrService
         {
             "qwen3.6-35b-a3b" => "Qwen3.6Response.json",
             "qwen4-35b-a3b" => "Qwen4Response.json",
-            _ => throw new ArgumentException("Unsupported Qwen model ID.", nameof(modelId))
+            "glm-5.4" => "Glm5.4Response.json",
+            _ => throw new ArgumentException("Unsupported multimodal model ID.", nameof(modelId))
         };
         if (!double.IsFinite(temperature) || temperature < 0 || temperature > 1)
             throw new ArgumentOutOfRangeException(nameof(temperature), "Qwen:Temperature must be a number between 0.0 and 1.0, inclusive.");
@@ -97,8 +98,9 @@ public sealed class YandexQwenOcrService
 
         using var response = await httpClient.SendAsync(request, cancellationToken);
         var responseBody = await response.Content.ReadAsStringAsync(cancellationToken);
+        var modelFamily = modelId == "glm-5.4" ? "GLM" : "Qwen";
         if (responseBody.Contains(apiKey, StringComparison.Ordinal))
-            throw new InvalidOperationException("The Qwen response contains the API key and was not saved.");
+            throw new InvalidOperationException($"The {modelFamily} response contains the API key and was not saved.");
 
         await File.WriteAllTextAsync(responseFileName, responseBody, cancellationToken);
 
@@ -106,13 +108,13 @@ public sealed class YandexQwenOcrService
         {
             var prefix = response.StatusCode is HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden
                 ? "Authentication or authorization failed"
-                : "Yandex Qwen request failed";
+                : $"Yandex {modelFamily} request failed";
             var detail = string.IsNullOrWhiteSpace(responseBody) ? "No error details were returned." : responseBody;
             throw new HttpRequestException($"{prefix} (HTTP {(int)response.StatusCode}): {detail}", null, response.StatusCode);
         }
 
         if (string.IsNullOrWhiteSpace(responseBody))
-            throw new InvalidOperationException("The Qwen API returned an empty response.");
+            throw new InvalidOperationException($"The {modelFamily} API returned an empty response.");
 
         try
         {
@@ -127,16 +129,16 @@ public sealed class YandexQwenOcrService
                 || message.ValueKind != JsonValueKind.Object
                 || !message.TryGetProperty("content", out var content)
                 || content.ValueKind != JsonValueKind.String)
-                throw new InvalidOperationException("Invalid Qwen response: choices[0].message.content is missing or is not a string.");
+                throw new InvalidOperationException($"Invalid {modelFamily} response: choices[0].message.content is missing or is not a string.");
 
             var text = content.GetString();
             if (string.IsNullOrWhiteSpace(text))
-                throw new InvalidOperationException("The Qwen model returned no recognized text.");
+                throw new InvalidOperationException($"The {modelFamily} model returned no recognized text.");
             return text;
         }
         catch (JsonException ex)
         {
-            throw new InvalidOperationException("Invalid Qwen response: response is not valid JSON.", ex);
+            throw new InvalidOperationException($"Invalid {modelFamily} response: response is not valid JSON.", ex);
         }
     }
 
@@ -144,8 +146,9 @@ public sealed class YandexQwenOcrService
     {
         var imageName = Path.GetFileNameWithoutExtension(imagePath);
         if (string.Equals(imageName, "Qwen3.6Response", StringComparison.OrdinalIgnoreCase)
-            || string.Equals(imageName, "Qwen4Response", StringComparison.OrdinalIgnoreCase))
-            throw new InvalidOperationException("The Vision response filename would collide with a Qwen response file.");
+            || string.Equals(imageName, "Qwen4Response", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(imageName, "Glm5.4Response", StringComparison.OrdinalIgnoreCase))
+            throw new InvalidOperationException("The Vision response filename would collide with a multimodal response file.");
     }
 
     private static string GetImageMimeType(byte[] image)

@@ -98,6 +98,7 @@ static string? ReadChoice()
         Console.WriteLine("1. Yandex Vision OCR Handwritten");
         Console.WriteLine("2. Qwen3.6-35B-A3B");
         Console.WriteLine("3. Qwen4-35B-A3B");
+        Console.WriteLine("4. GLM 5.4");
         Console.WriteLine("0. Exit");
         Console.WriteLine();
         Console.Write("Enter your choice: ");
@@ -105,10 +106,10 @@ static string? ReadChoice()
         var choice = Console.ReadLine()?.Trim();
         if (choice is null or "0")
             return null;
-        if (choice is "1" or "2" or "3")
+        if (choice is "1" or "2" or "3" or "4")
             return choice;
 
-        Console.WriteLine("Invalid choice. Enter 0, 1, 2, or 3.");
+        Console.WriteLine("Invalid choice. Enter 0, 1, 2, 3, or 4.");
         Console.WriteLine();
     }
 }
@@ -144,6 +145,7 @@ public static class QwenModelSelection
     {
         "2" => ("QWEN3.6-35B-A3B", "qwen3.6-35b-a3b"),
         "3" => ("QWEN4-35B-A3B", "qwen4-35b-a3b"),
-        _ => throw new ArgumentException("Unsupported Qwen menu choice.", nameof(choice))
+        "4" => ("GLM 5.4", "glm-5.4"),
+        _ => throw new ArgumentException("Unsupported multimodal menu choice.", nameof(choice))
     };
 }

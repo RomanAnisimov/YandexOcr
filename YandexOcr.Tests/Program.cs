@@ -13,15 +13,18 @@ try
     await TestQwenAsync("2", "qwen3.6-35b-a3b", "Qwen3.6Response.json", 20);
     await TestQwenAsync("3", "qwen4-35b-a3b", "Qwen4Response.json", null);
     await TestQwenAsync("3", "qwen4-35b-a3b", "Qwen4Response.json", 20);
-    await TestQwenErrorAsync();
+    await TestQwenAsync("4", "glm-5.4", "Glm5.4Response.json", null, jpeg: true);
+    await TestQwenAsync("4", "glm-5.4", "Glm5.4Response.json", 20);
+    await TestQwenErrorAsync("qwen4-35b-a3b", "Qwen4Response.json");
+    await TestQwenErrorAsync("glm-5.4", "Glm5.4Response.json");
     await TestResponseCollisionsAsync();
     await TestResponseSecretAsync();
     await TestCancellationAsync();
     TestValidation();
     await TestVisionAsync();
     await TestMenuAsync();
-    Console.WriteLine("Passed: Qwen3.6 and Qwen4 mocked requests (TopK enabled and disabled), API errors, response collisions, secret protection, cancellation, validation, Vision, and interactive menu.");
-    Console.WriteLine("Qwen4 image support was not tested against the real API.");
+    Console.WriteLine("Passed: Qwen3.6, Qwen4 and GLM mocked requests (TopK enabled and disabled), API errors, response collisions, secret protection, cancellation, validation, Vision, and interactive menu.");
+    Console.WriteLine("Qwen4 and GLM image support was not tested against the real API.");
 }
 finally
 {
@@ -35,22 +38,31 @@ static void Assert(bool condition, string message)
         throw new Exception(message);
 }
 
-static async Task TestQwenAsync(string choice, string modelId, string responseFile, int? topK)
+static async Task TestQwenAsync(string choice, string modelId, string responseFile, int? topK, bool jpeg = false)
 {
     var response = JsonSerializer.Serialize(new { choices = new[] { new { message = new { content = $"recognized text from {modelId}" } } } });
     var handler = new MockHandler(HttpStatusCode.OK, response);
     using var client = new HttpClient(handler);
-    var image = new byte[] { 0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1 };
-    await File.WriteAllBytesAsync("test.png", image);
+    var image = jpeg
+        ? new byte[] { 0xff, 0xd8, 0xff, 1 }
+        : new byte[] { 0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1 };
+    var imagePath = jpeg ? "test.jpg" : "test.png";
+    await File.WriteAllBytesAsync(imagePath, image);
     var selectedModel = QwenModelSelection.FromChoice(choice);
-    Assert(selectedModel.ModelId == modelId, "Menu selected the wrong Qwen model.");
-    var service = new YandexQwenOcrService(client, "folder", "test-key", selectedModel.ModelId, 0.25, 0.75, topK);
+    Assert(selectedModel.ModelId == modelId, "Menu selected the wrong model.");
+    var temperature = modelId == "glm-5.4" ? 0.0 : 0.25;
+    var topP = modelId == "glm-5.4" ? 1.0 : 0.75;
+    var service = new YandexQwenOcrService(client, "folder", "test-key", selectedModel.ModelId, temperature, topP, topK);
 
-    Assert(await service.RecognizeAsync("test.png") == $"recognized text from {modelId}", "Qwen response text changed.");
+    Assert(await service.RecognizeAsync(imagePath) == $"recognized text from {modelId}", "Model response text changed.");
     Assert(await File.ReadAllTextAsync(responseFile) == response, "Qwen response was not saved.");
     if (modelId == "qwen4-35b-a3b")
         Assert((await File.ReadAllTextAsync("Qwen3.6Response.json")).Contains("qwen3.6-35b-a3b"),
             "Qwen4 overwrote the Qwen3.6 response.");
+    if (modelId == "glm-5.4")
+        Assert((await File.ReadAllTextAsync("Qwen3.6Response.json")).Contains("qwen3.6-35b-a3b")
+            && (await File.ReadAllTextAsync("Qwen4Response.json")).Contains("qwen4-35b-a3b"),
+            "GLM overwrote a Qwen response.");
     Assert(handler.Count == 1 && handler.Method == HttpMethod.Post, "Expected one Qwen POST.");
     Assert(handler.Uri == "https://ai.api.cloud.yandex.net/v1/chat/completions", "Qwen endpoint changed.");
     Assert(handler.Authorization == "Api-Key test-key" && handler.FolderId == "folder", "Qwen authentication changed.");
@@ -58,8 +70,8 @@ static async Task TestQwenAsync(string choice, string modelId, string responseFi
     using var json = JsonDocument.Parse(handler.Body!);
     var root = json.RootElement;
     Assert(root.GetProperty("model").GetString() == $"gpt://folder/{modelId}", "Incorrect Qwen model URI.");
-    Assert(root.GetProperty("temperature").GetDouble() == 0.25, "Incorrect temperature.");
-    Assert(root.GetProperty("top_p").GetDouble() == 0.75, "Incorrect top_p.");
+    Assert(root.GetProperty("temperature").GetDouble() == temperature, "Incorrect temperature.");
+    Assert(root.GetProperty("top_p").GetDouble() == topP, "Incorrect top_p.");
     Assert(root.TryGetProperty("top_k", out var value) == topK.HasValue, "Incorrect top_k presence.");
     if (topK.HasValue)
         Assert(value.GetInt32() == topK, "Incorrect top_k value.");
@@ -81,15 +93,16 @@ static async Task TestQwenAsync(string choice, string modelId, string responseFi
         && content[0].GetProperty("text").GetString() == prompt, "Qwen prompt changed.");
     Assert(content[1].GetProperty("type").GetString() == "image_url"
         && content[1].GetProperty("image_url").GetProperty("url").GetString()
-        == $"data:image/png;base64,{Convert.ToBase64String(image)}", "Qwen image encoding changed.");
+        == $"data:image/{(jpeg ? "jpeg" : "png")};base64,{Convert.ToBase64String(image)}", "Image encoding changed.");
 }
 
-static async Task TestQwenErrorAsync()
+static async Task TestQwenErrorAsync(string modelId, string responseFile)
 {
     const string body = """{"error":{"message":"top_k unsupported"}}""";
     var handler = new MockHandler(HttpStatusCode.BadRequest, body);
     using var client = new HttpClient(handler);
-    var service = new YandexQwenOcrService(client, "folder", "test-key", "qwen4-35b-a3b", 0, 1, 20);
+    var service = new YandexQwenOcrService(client, "folder", "test-key", modelId, 0, 1, 20);
+    var otherResponse = await File.ReadAllTextAsync(modelId == "glm-5.4" ? "Qwen4Response.json" : "Glm5.4Response.json");
     try
     {
         await service.RecognizeAsync("test.png");
@@ -99,9 +112,13 @@ static async Task TestQwenErrorAsync()
     {
         Assert(ex.StatusCode == HttpStatusCode.BadRequest && ex.Message.Contains("HTTP 400")
             && ex.Message.Contains("top_k unsupported"), "API error details missing.");
+        if (modelId == "glm-5.4")
+            Assert(ex.Message.Contains("GLM"), "GLM error identifies the wrong model.");
     }
-    Assert(handler.Count == 1, "Qwen retried an API failure.");
-    Assert(await File.ReadAllTextAsync("Qwen4Response.json") == body, "Qwen error response was not saved.");
+    Assert(handler.Count == 1, "The model retried an API failure.");
+    Assert(await File.ReadAllTextAsync(responseFile) == body, "Error response was not saved.");
+    Assert(await File.ReadAllTextAsync(modelId == "glm-5.4" ? "Qwen4Response.json" : "Glm5.4Response.json") == otherResponse,
+        "Error response overwrote another model's response.");
     Assert((await File.ReadAllTextAsync("Qwen3.6Response.json")).Contains("qwen3.6-35b-a3b"),
         "Qwen4 error overwrote the Qwen3.6 response.");
 }
@@ -110,7 +127,7 @@ static async Task TestResponseCollisionsAsync()
 {
     using var client = new HttpClient(new MockHandler(HttpStatusCode.OK, "{}"));
     var service = new YandexQwenOcrService(client, "folder", "test-key", "qwen4-35b-a3b", 0, 1);
-    foreach (var name in new[] { "qwen3.6response.png", "QWEN4RESPONSE.png" })
+    foreach (var name in new[] { "qwen3.6response.png", "QWEN4RESPONSE.png", "gLm5.4response.png" })
     {
         await File.WriteAllBytesAsync(name, new byte[] { 0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a });
         try
@@ -258,14 +275,23 @@ static async Task TestMenuAsync()
         return (await output, await error);
     }
 
-    var result = await RunAsync("""{"Temperature":0.0,"TopP":1.0,"TopK":null}""", "invalid\n1\n2\n3\n3\n0\n");
+    var result = await RunAsync("""{"Temperature":0.0,"TopP":1.0,"TopK":null}""", "invalid\n1\n2\n3\n3\n4\n0\n");
     Assert(result.Output.Contains("Invalid choice.") && result.Output.Contains("YANDEX VISION OCR HANDWRITTEN")
         && result.Output.Contains("QWEN3.6-35B-A3B")
         && result.Output.Split("QWEN4-35B-A3B").Length == 3 && result.Output.Contains("Temperature: 0.0")
         && result.Output.Contains("TopP: 1.0") && result.Output.Contains("TopK: disabled")
-        && result.Error.Split("Image file not found:").Length == 5, "Model selection or display changed.");
+        && result.Output.Contains($"4. GLM 5.4{Environment.NewLine}")
+        && result.Output.Contains($"================================{Environment.NewLine}GLM 5.4{Environment.NewLine}================================")
+        && result.Output.Contains("Recognizing handwritten text...")
+        && result.Error.Split("Image file not found:").Length == 6, "Model selection or display changed.");
     result = await RunAsync("""{"Temperature":0.0,"TopP":0.5,"TopK":20}""", "2\n0\n");
     Assert(result.Output.Contains("TopK: 20 (experimental)"), "Experimental TopK is not displayed.");
+    result = await RunAsync("""{"Temperature":0.0,"TopP":1.0,"TopK":null}""", "4\n0\n");
+    var newline = Environment.NewLine;
+    Assert(result.Output.Contains($"================================{newline}GLM 5.4{newline}================================{newline}{newline}"
+        + $"Temperature: 0.0{newline}TopP: 1.0{newline}TopK: disabled{newline}{newline}Recognizing handwritten text...")
+        && result.Output.Split("HANDWRITTEN TEXT RECOGNITION").Length == 3
+        && result.Error.Contains("Image file not found:"), "GLM display or return to menu changed.");
     result = await RunAsync("""{"Temperature":0.0,"TopP":1.0,"TopK":null}""", "0\n", 0);
     Assert(!result.Output.Contains("YANDEX VISION OCR HANDWRITTEN") && result.Error.Length == 0,
         "Exit triggered a recognition attempt.");
