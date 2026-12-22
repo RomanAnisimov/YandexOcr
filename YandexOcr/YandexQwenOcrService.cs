@@ -7,7 +7,6 @@ using System.Text.Json.Serialization;
 public sealed class YandexQwenOcrService
 {
     private const string Endpoint = "https://ai.api.cloud.yandex.net/v1/chat/completions";
-    private const string ResponseFileName = "QwenResponse.json";
     private const string Prompt = """
         Распознай весь рукописный текст на изображении.
 
@@ -23,15 +22,23 @@ public sealed class YandexQwenOcrService
     private readonly HttpClient httpClient;
     private readonly string folderId;
     private readonly string apiKey;
+    private readonly string modelId;
+    private readonly string responseFileName;
     private readonly double temperature;
     private readonly double topP;
     private readonly int? topK;
 
-    public YandexQwenOcrService(HttpClient httpClient, string folderId, string apiKey, double temperature, double topP, int? topK = null)
+    public YandexQwenOcrService(HttpClient httpClient, string folderId, string apiKey, string modelId, double temperature, double topP, int? topK = null)
     {
         ArgumentNullException.ThrowIfNull(httpClient);
         ArgumentException.ThrowIfNullOrWhiteSpace(folderId);
         ArgumentException.ThrowIfNullOrWhiteSpace(apiKey);
+        var responseFileName = modelId switch
+        {
+            "qwen3.6-35b-a3b" => "Qwen3.6Response.json",
+            "qwen4-35b-a3b" => "Qwen4Response.json",
+            _ => throw new ArgumentException("Unsupported Qwen model ID.", nameof(modelId))
+        };
         if (!double.IsFinite(temperature) || temperature < 0 || temperature > 1)
             throw new ArgumentOutOfRangeException(nameof(temperature), "Qwen:Temperature must be a number between 0.0 and 1.0, inclusive.");
         if (!double.IsFinite(topP) || topP < 0 || topP > 1)
@@ -41,6 +48,8 @@ public sealed class YandexQwenOcrService
         this.httpClient = httpClient;
         this.folderId = folderId;
         this.apiKey = apiKey;
+        this.modelId = modelId;
+        this.responseFileName = responseFileName;
         this.temperature = temperature;
         this.topP = topP;
         this.topK = topK;
@@ -50,14 +59,13 @@ public sealed class YandexQwenOcrService
     {
         if (!File.Exists(imagePath))
             throw new FileNotFoundException($"Image file not found: {imagePath}");
-        if (string.Equals(Path.GetFileNameWithoutExtension(imagePath), "QwenResponse", StringComparison.OrdinalIgnoreCase))
-            throw new InvalidOperationException("QwenResponse.json is reserved for the Vision response for this image; the Qwen response cannot be saved without overwriting it.");
+        EnsureNoVisionResponseCollision(imagePath);
 
         var image = await File.ReadAllBytesAsync(imagePath, cancellationToken);
         var mimeType = GetImageMimeType(image);
         var payload = JsonSerializer.Serialize(new
         {
-            model = $"gpt://{folderId}/qwen3.6-35b-a3b",
+            model = $"gpt://{folderId}/{modelId}",
             temperature,
             top_p = topP,
             top_k = topK,
@@ -92,7 +100,7 @@ public sealed class YandexQwenOcrService
         if (responseBody.Contains(apiKey, StringComparison.Ordinal))
             throw new InvalidOperationException("The Qwen response contains the API key and was not saved.");
 
-        await File.WriteAllTextAsync(ResponseFileName, responseBody, cancellationToken);
+        await File.WriteAllTextAsync(responseFileName, responseBody, cancellationToken);
 
         if (!response.IsSuccessStatusCode)
         {
@@ -130,6 +138,14 @@ public sealed class YandexQwenOcrService
         {
             throw new InvalidOperationException("Invalid Qwen response: response is not valid JSON.", ex);
         }
+    }
+
+    public static void EnsureNoVisionResponseCollision(string imagePath)
+    {
+        var imageName = Path.GetFileNameWithoutExtension(imagePath);
+        if (string.Equals(imageName, "Qwen3.6Response", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(imageName, "Qwen4Response", StringComparison.OrdinalIgnoreCase))
+            throw new InvalidOperationException("The Vision response filename would collide with a Qwen response file.");
     }
 
     private static string GetImageMimeType(byte[] image)

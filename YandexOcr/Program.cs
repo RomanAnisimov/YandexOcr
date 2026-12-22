@@ -32,9 +32,15 @@ try
     {
         if (choice == "1")
             await RunRecognitionAsync("YANDEX VISION OCR HANDWRITTEN",
-                () => visionService.RecognizeAsync(imagePath), apiKey);
+                () =>
+                {
+                    YandexQwenOcrService.EnsureNoVisionResponseCollision(imagePath);
+                    return visionService.RecognizeAsync(imagePath);
+                }, apiKey);
         else
-            await RunRecognitionAsync("QWEN3.6-35B-A3B",
+        {
+            var model = QwenModelSelection.FromChoice(choice);
+            await RunRecognitionAsync(model.Name,
                 () =>
                 {
                     if (!config.RootElement.TryGetProperty("Qwen", out var qwen)
@@ -56,7 +62,7 @@ try
                         throw new InvalidOperationException("Qwen:TopK must be null or a positive integer.");
                     int? topK = topKSetting.ValueKind == JsonValueKind.Null ? null : topKSetting.GetInt32();
 
-                    var qwenService = new YandexQwenOcrService(httpClient, folderId, apiKey, temperature, topP, topK);
+                    var qwenService = new YandexQwenOcrService(httpClient, folderId, apiKey, model.ModelId, temperature, topP, topK);
                     Console.WriteLine($"Temperature: {temperatureSetting.GetRawText()}");
                     Console.WriteLine($"TopP: {topPSetting.GetRawText()}");
                     Console.WriteLine(topK is null ? "TopK: disabled" : $"TopK: {topK} (experimental)");
@@ -65,6 +71,7 @@ try
                     Console.WriteLine();
                     return qwenService.RecognizeAsync(imagePath);
                 }, apiKey);
+        }
 
         choice = ReadChoice();
     }
@@ -90,6 +97,7 @@ static string? ReadChoice()
         Console.WriteLine();
         Console.WriteLine("1. Yandex Vision OCR Handwritten");
         Console.WriteLine("2. Qwen3.6-35B-A3B");
+        Console.WriteLine("3. Qwen4-35B-A3B");
         Console.WriteLine("0. Exit");
         Console.WriteLine();
         Console.Write("Enter your choice: ");
@@ -97,10 +105,10 @@ static string? ReadChoice()
         var choice = Console.ReadLine()?.Trim();
         if (choice is null or "0")
             return null;
-        if (choice is "1" or "2")
+        if (choice is "1" or "2" or "3")
             return choice;
 
-        Console.WriteLine("Invalid choice. Enter 0, 1, or 2.");
+        Console.WriteLine("Invalid choice. Enter 0, 1, 2, or 3.");
         Console.WriteLine();
     }
 }
@@ -128,4 +136,14 @@ static async Task RunRecognitionAsync(string name, Func<Task<string>> recognize,
     }
 
     Console.WriteLine();
+}
+
+public static class QwenModelSelection
+{
+    public static (string Name, string ModelId) FromChoice(string choice) => choice switch
+    {
+        "2" => ("QWEN3.6-35B-A3B", "qwen3.6-35b-a3b"),
+        "3" => ("QWEN4-35B-A3B", "qwen4-35b-a3b"),
+        _ => throw new ArgumentException("Unsupported Qwen menu choice.", nameof(choice))
+    };
 }
