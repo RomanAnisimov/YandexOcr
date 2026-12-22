@@ -27,7 +27,6 @@ try
 
     using var httpClient = new HttpClient();
     var visionService = new YandexHandwrittenOcrService(httpClient, folderId, apiKey);
-    var qwenService = new YandexQwenOcrService(httpClient, folderId, apiKey);
 
     do
     {
@@ -36,7 +35,22 @@ try
                 () => visionService.RecognizeAsync(imagePath), apiKey);
         else
             await RunRecognitionAsync("QWEN3.6-35B-A3B",
-                () => qwenService.RecognizeAsync(imagePath), apiKey);
+                () =>
+                {
+                    if (!config.RootElement.TryGetProperty("Qwen", out var qwen)
+                        || qwen.ValueKind != JsonValueKind.Object
+                        || !qwen.TryGetProperty("Temperature", out var temperatureSetting)
+                        || temperatureSetting.ValueKind != JsonValueKind.Number
+                        || !temperatureSetting.TryGetDouble(out var temperature))
+                        throw new InvalidOperationException("Qwen:Temperature must be a number between 0.0 and 1.0, inclusive.");
+
+                    var qwenService = new YandexQwenOcrService(httpClient, folderId, apiKey, temperature);
+                    Console.WriteLine($"Temperature: {temperatureSetting.GetRawText()}");
+                    Console.WriteLine();
+                    Console.WriteLine("Recognizing handwritten text...");
+                    Console.WriteLine();
+                    return qwenService.RecognizeAsync(imagePath);
+                }, apiKey);
 
         choice = ReadChoice();
     }

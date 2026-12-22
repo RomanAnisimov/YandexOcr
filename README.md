@@ -13,4 +13,14 @@ This .NET 10 console application lets you select Yandex Vision OCR or Qwen3.6-35
 
 Choose a model from the menu, or enter `0` to exit. After each attempt, the menu reappears. Vision prints its HTTP status and saves its complete response as `<image-name>.json` in the current working directory. Qwen saves its complete response as `QwenResponse.json`. Each file is overwritten on a new response, including API errors; responses containing the API key are not saved. To avoid a filename collision, an image named `QwenResponse` cannot be used with Qwen. A failed attempt sets a nonzero exit status but does not prevent further selections. The responses may contain sensitive image text; protect them accordingly. Requests send the image to Yandex Cloud and may incur charges.
 
+Qwen's temperature is configured separately and does not affect Vision OCR:
+
+```json
+"Qwen": {
+  "Temperature": 0.0
+}
+```
+
+Set `Temperature` to a number from 0.0 to 1.0, inclusive. For `dotnet run`, edit `YandexOcr\appsettings.json` before running; the build copies it to the output directory. To change it without rebuilding, edit `appsettings.json` next to the executable and restart the application. The configuration is read once per application run. Changing temperature does not guarantee better OCR accuracy.
+
 See the [Yandex handwritten text recognition documentation](https://aistudio.yandex.ru/ru/docs/vision/operations/ocr/text-detection-handwritten).

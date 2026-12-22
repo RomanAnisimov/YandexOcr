@@ -22,15 +22,19 @@ public sealed class YandexQwenOcrService
     private readonly HttpClient httpClient;
     private readonly string folderId;
     private readonly string apiKey;
+    private readonly double temperature;
 
-    public YandexQwenOcrService(HttpClient httpClient, string folderId, string apiKey)
+    public YandexQwenOcrService(HttpClient httpClient, string folderId, string apiKey, double temperature)
     {
         ArgumentNullException.ThrowIfNull(httpClient);
         ArgumentException.ThrowIfNullOrWhiteSpace(folderId);
         ArgumentException.ThrowIfNullOrWhiteSpace(apiKey);
+        if (!double.IsFinite(temperature) || temperature < 0 || temperature > 1)
+            throw new ArgumentOutOfRangeException(nameof(temperature), "Qwen:Temperature must be a number between 0.0 and 1.0, inclusive.");
         this.httpClient = httpClient;
         this.folderId = folderId;
         this.apiKey = apiKey;
+        this.temperature = temperature;
     }
 
     public async Task<string> RecognizeAsync(string imagePath, CancellationToken cancellationToken = default)
@@ -45,7 +49,7 @@ public sealed class YandexQwenOcrService
         var payload = JsonSerializer.Serialize(new
         {
             model = $"gpt://{folderId}/qwen3.6-35b-a3b",
-            temperature = 0,
+            temperature,
             messages = new[]
             {
                 new
