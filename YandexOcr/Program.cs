@@ -44,8 +44,22 @@ try
                         || !temperatureSetting.TryGetDouble(out var temperature))
                         throw new InvalidOperationException("Qwen:Temperature must be a number between 0.0 and 1.0, inclusive.");
 
-                    var qwenService = new YandexQwenOcrService(httpClient, folderId, apiKey, temperature);
+                    if (!qwen.TryGetProperty("TopP", out var topPSetting)
+                        || topPSetting.ValueKind != JsonValueKind.Number
+                        || !topPSetting.TryGetDouble(out var topP))
+                        throw new InvalidOperationException("Qwen:TopP must be a number between 0.0 and 1.0, inclusive.");
+
+                    if (!qwen.TryGetProperty("TopK", out var topKSetting)
+                        || (topKSetting.ValueKind != JsonValueKind.Null
+                            && (topKSetting.ValueKind != JsonValueKind.Number
+                                || !topKSetting.TryGetInt32(out _))))
+                        throw new InvalidOperationException("Qwen:TopK must be null or a positive integer.");
+                    int? topK = topKSetting.ValueKind == JsonValueKind.Null ? null : topKSetting.GetInt32();
+
+                    var qwenService = new YandexQwenOcrService(httpClient, folderId, apiKey, temperature, topP, topK);
                     Console.WriteLine($"Temperature: {temperatureSetting.GetRawText()}");
+                    Console.WriteLine($"TopP: {topPSetting.GetRawText()}");
+                    Console.WriteLine(topK is null ? "TopK: disabled" : $"TopK: {topK} (experimental)");
                     Console.WriteLine();
                     Console.WriteLine("Recognizing handwritten text...");
                     Console.WriteLine();

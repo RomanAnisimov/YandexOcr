@@ -13,14 +13,28 @@ This .NET 10 console application lets you select Yandex Vision OCR or Qwen3.6-35
 
 Choose a model from the menu, or enter `0` to exit. After each attempt, the menu reappears. Vision prints its HTTP status and saves its complete response as `<image-name>.json` in the current working directory. Qwen saves its complete response as `QwenResponse.json`. Each file is overwritten on a new response, including API errors; responses containing the API key are not saved. To avoid a filename collision, an image named `QwenResponse` cannot be used with Qwen. A failed attempt sets a nonzero exit status but does not prevent further selections. The responses may contain sensitive image text; protect them accordingly. Requests send the image to Yandex Cloud and may incur charges.
 
-Qwen's temperature is configured separately and does not affect Vision OCR:
+Qwen's sampling settings are configured separately and do not affect Vision OCR:
 
 ```json
 "Qwen": {
-  "Temperature": 0.0
+  "Temperature": 0.0,
+  "TopP": 1.0,
+  "TopK": null
 }
 ```
 
-Set `Temperature` to a number from 0.0 to 1.0, inclusive. For `dotnet run`, edit `YandexOcr\appsettings.json` before running; the build copies it to the output directory. To change it without rebuilding, edit `appsettings.json` next to the executable and restart the application. The configuration is read once per application run. Changing temperature does not guarantee better OCR accuracy.
+- `Temperature` controls sampling randomness; use a finite number from 0.0 to 1.0, inclusive.
+- `TopP` controls nucleus sampling, limiting candidates by cumulative probability; use a finite number from 0.0 to 1.0, inclusive. The application uses this range as a provisional validation constraint: the Yandex API reference could not be accessed to independently confirm its bounds.
+- `TopK` limits the number of candidate tokens. It is **experimental**: support for `top_k` with Qwen3.6-35B-A3B through Yandex AI Studio Chat Completions has not been confirmed. Use `null` to disable it and omit it from the request (the default), or a positive 32-bit integer to send it. The API may reject or ignore it; requests are not retried without it.
+
+All three properties must be present. Invalid values are reported, not clamped or replaced. For `dotnet run`, edit `YandexOcr\appsettings.json` before running; the build copies it to the output directory. To change it without rebuilding, edit `appsettings.json` next to the executable and restart the application. The configuration is read once per application run. Changing sampling parameters does not guarantee better OCR accuracy.
+
+Yandex's [SDK extra-query example](https://github.com/yandex-cloud/yandex-ai-studio-sdk/blob/master/examples/sync/chat/extra_query.py) illustrates `top_p` and `top_k`, but does not establish model-specific support or validate the allowed values.
+
+Run the dependency-free mocked HTTP and menu tests with:
+
+```powershell
+dotnet run --project .\YandexOcr.Tests
+```
 
 See the [Yandex handwritten text recognition documentation](https://aistudio.yandex.ru/ru/docs/vision/operations/ocr/text-detection-handwritten).

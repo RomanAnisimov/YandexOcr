@@ -2,6 +2,7 @@ using System.Net;
 using System.Net.Http.Headers;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 
 public sealed class YandexQwenOcrService
 {
@@ -23,18 +24,26 @@ public sealed class YandexQwenOcrService
     private readonly string folderId;
     private readonly string apiKey;
     private readonly double temperature;
+    private readonly double topP;
+    private readonly int? topK;
 
-    public YandexQwenOcrService(HttpClient httpClient, string folderId, string apiKey, double temperature)
+    public YandexQwenOcrService(HttpClient httpClient, string folderId, string apiKey, double temperature, double topP, int? topK = null)
     {
         ArgumentNullException.ThrowIfNull(httpClient);
         ArgumentException.ThrowIfNullOrWhiteSpace(folderId);
         ArgumentException.ThrowIfNullOrWhiteSpace(apiKey);
         if (!double.IsFinite(temperature) || temperature < 0 || temperature > 1)
             throw new ArgumentOutOfRangeException(nameof(temperature), "Qwen:Temperature must be a number between 0.0 and 1.0, inclusive.");
+        if (!double.IsFinite(topP) || topP < 0 || topP > 1)
+            throw new ArgumentOutOfRangeException(nameof(topP), "Qwen:TopP must be a number between 0.0 and 1.0, inclusive.");
+        if (topK is <= 0)
+            throw new ArgumentOutOfRangeException(nameof(topK), "Qwen:TopK must be null or a positive integer.");
         this.httpClient = httpClient;
         this.folderId = folderId;
         this.apiKey = apiKey;
         this.temperature = temperature;
+        this.topP = topP;
+        this.topK = topK;
     }
 
     public async Task<string> RecognizeAsync(string imagePath, CancellationToken cancellationToken = default)
@@ -50,6 +59,8 @@ public sealed class YandexQwenOcrService
         {
             model = $"gpt://{folderId}/qwen3.6-35b-a3b",
             temperature,
+            top_p = topP,
+            top_k = topK,
             messages = new[]
             {
                 new
@@ -62,7 +73,7 @@ public sealed class YandexQwenOcrService
                     }
                 }
             }
-        });
+        }, new JsonSerializerOptions { DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull });
 
         using var request = new HttpRequestMessage(HttpMethod.Post, Endpoint);
         try
