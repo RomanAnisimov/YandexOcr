@@ -3,6 +3,10 @@ using System.Text.Json;
 
 Console.OutputEncoding = Encoding.UTF8;
 
+var choice = ReadChoice();
+if (choice is null)
+    return;
+
 try
 {
     var configPath = Path.Combine(AppContext.BaseDirectory, "appsettings.json");
@@ -25,10 +29,18 @@ try
     var visionService = new YandexHandwrittenOcrService(httpClient, folderId, apiKey);
     var qwenService = new YandexQwenOcrService(httpClient, folderId, apiKey);
 
-    await RunRecognitionAsync("YANDEX VISION OCR HANDWRITTEN",
-        () => visionService.RecognizeAsync(imagePath), apiKey);
-    await RunRecognitionAsync("QWEN3.6-35B-A3B",
-        () => qwenService.RecognizeAsync(imagePath), apiKey);
+    do
+    {
+        if (choice == "1")
+            await RunRecognitionAsync("YANDEX VISION OCR HANDWRITTEN",
+                () => visionService.RecognizeAsync(imagePath), apiKey);
+        else
+            await RunRecognitionAsync("QWEN3.6-35B-A3B",
+                () => qwenService.RecognizeAsync(imagePath), apiKey);
+
+        choice = ReadChoice();
+    }
+    while (choice is not null);
 }
 catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException
                            or InvalidOperationException or HttpRequestException or TaskCanceledException
@@ -36,6 +48,33 @@ catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or J
 {
     Console.Error.WriteLine($"Error: {ex.Message}");
     Environment.ExitCode = 1;
+}
+
+static string? ReadChoice()
+{
+    while (true)
+    {
+        Console.WriteLine("================================");
+        Console.WriteLine("HANDWRITTEN TEXT RECOGNITION");
+        Console.WriteLine("================================");
+        Console.WriteLine();
+        Console.WriteLine("Select recognition model:");
+        Console.WriteLine();
+        Console.WriteLine("1. Yandex Vision OCR Handwritten");
+        Console.WriteLine("2. Qwen3.6-35B-A3B");
+        Console.WriteLine("0. Exit");
+        Console.WriteLine();
+        Console.Write("Enter your choice: ");
+
+        var choice = Console.ReadLine()?.Trim();
+        if (choice is null or "0")
+            return null;
+        if (choice is "1" or "2")
+            return choice;
+
+        Console.WriteLine("Invalid choice. Enter 0, 1, or 2.");
+        Console.WriteLine();
+    }
 }
 
 static async Task RunRecognitionAsync(string name, Func<Task<string>> recognize, string apiKey)
