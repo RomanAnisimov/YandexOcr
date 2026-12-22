@@ -21,19 +21,14 @@ try
     if (string.IsNullOrWhiteSpace(imagePath))
         throw new InvalidOperationException("YandexOcr:ImagePath is missing in appsettings.json.");
 
-    Console.WriteLine($"Image: {imagePath}");
-    Console.WriteLine();
-    Console.WriteLine("Recognizing handwritten text...");
-    Console.WriteLine();
-
     using var httpClient = new HttpClient();
-    var service = new YandexHandwrittenOcrService(httpClient, folderId, apiKey);
-    var text = await service.RecognizeAsync(imagePath);
+    var visionService = new YandexHandwrittenOcrService(httpClient, folderId, apiKey);
+    var qwenService = new YandexQwenOcrService(httpClient, folderId, apiKey);
 
-    Console.WriteLine("Recognized text:");
-    Console.WriteLine("---------------------------");
-    Console.WriteLine(text);
-    Console.WriteLine("---------------------------");
+    await RunRecognitionAsync("YANDEX VISION OCR HANDWRITTEN",
+        () => visionService.RecognizeAsync(imagePath), apiKey);
+    await RunRecognitionAsync("QWEN3.6-35B-A3B",
+        () => qwenService.RecognizeAsync(imagePath), apiKey);
 }
 catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException
                            or InvalidOperationException or HttpRequestException or TaskCanceledException
@@ -41,4 +36,29 @@ catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or J
 {
     Console.Error.WriteLine($"Error: {ex.Message}");
     Environment.ExitCode = 1;
+}
+
+static async Task RunRecognitionAsync(string name, Func<Task<string>> recognize, string apiKey)
+{
+    Console.WriteLine("================================");
+    Console.WriteLine(name);
+    Console.WriteLine("================================");
+    Console.WriteLine();
+
+    try
+    {
+        var text = await recognize();
+        if (string.IsNullOrWhiteSpace(text))
+            throw new InvalidOperationException("The model returned no recognized text.");
+        Console.WriteLine(text);
+    }
+    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException
+                               or InvalidOperationException or HttpRequestException or TaskCanceledException
+                               or KeyNotFoundException or ArgumentException)
+    {
+        Console.Error.WriteLine($"Error: {ex.Message.Replace(apiKey, "[redacted]", StringComparison.Ordinal)}");
+        Environment.ExitCode = 1;
+    }
+
+    Console.WriteLine();
 }

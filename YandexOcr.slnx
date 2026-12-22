@@ -1,7 +1,3 @@
 <Solution>
-  <Project Path="ConsoleApp1/ConsoleApp1.csproj" Id="3da04417-c304-4218-8c99-29e66126f934" />
-  <Project Path="exOcrTest/exOcrTest.csproj" />
-  <Project Path="OcrTest/OcrTest.csproj" Id="c7ac835b-d6ef-4409-8edf-6df5cb48f8cd" />
   <Project Path="YandexOcr/YandexOcr.csproj" />
-  <Project Path="YandexOcrConsole/YandexOcrConsole.csproj" Id="fbefba7d-b673-468c-86f9-591ca028aa14" />
 </Solution>

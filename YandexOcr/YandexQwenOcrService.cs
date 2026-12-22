@@ -1,0 +1,128 @@
+using System.Net;
+using System.Net.Http.Headers;
+using System.Text;
+using System.Text.Json;
+
+public sealed class YandexQwenOcrService
+{
+    private const string Endpoint = "https://ai.api.cloud.yandex.net/v1/chat/completions";
+    private const string ResponseFileName = "QwenResponse.json";
+    private const string Prompt = """
+        Распознай весь рукописный текст на изображении.
+
+        Правила:
+        1. Сохраняй оригинальное написание.
+        2. Не исправляй орфографические ошибки.
+        3. Не добавляй отсутствующие слова.
+        4. Сохраняй переносы строк.
+        5. Если слово невозможно прочитать, используй [неразборчиво].
+        6. Возвращай только распознанный текст.
+        """;
+
+    private readonly HttpClient httpClient;
+    private readonly string folderId;
+    private readonly string apiKey;
+
+    public YandexQwenOcrService(HttpClient httpClient, string folderId, string apiKey)
+    {
+        ArgumentNullException.ThrowIfNull(httpClient);
+        ArgumentException.ThrowIfNullOrWhiteSpace(folderId);
+        ArgumentException.ThrowIfNullOrWhiteSpace(apiKey);
+        this.httpClient = httpClient;
+        this.folderId = folderId;
+        this.apiKey = apiKey;
+    }
+
+    public async Task<string> RecognizeAsync(string imagePath, CancellationToken cancellationToken = default)
+    {
+        if (!File.Exists(imagePath))
+            throw new FileNotFoundException($"Image file not found: {imagePath}");
+        if (string.Equals(Path.GetFileNameWithoutExtension(imagePath), "QwenResponse", StringComparison.OrdinalIgnoreCase))
+            throw new InvalidOperationException("QwenResponse.json is reserved for the Vision response for this image; the Qwen response cannot be saved without overwriting it.");
+
+        var image = await File.ReadAllBytesAsync(imagePath, cancellationToken);
+        var mimeType = GetImageMimeType(image);
+        var payload = JsonSerializer.Serialize(new
+        {
+            model = $"gpt://{folderId}/qwen3.6-35b-a3b",
+            temperature = 0,
+            messages = new[]
+            {
+                new
+                {
+                    role = "user",
+                    content = new object[]
+                    {
+                        new { type = "text", text = Prompt },
+                        new { type = "image_url", image_url = new { url = $"data:{mimeType};base64,{Convert.ToBase64String(image)}" } }
+                    }
+                }
+            }
+        });
+
+        using var request = new HttpRequestMessage(HttpMethod.Post, Endpoint);
+        try
+        {
+            request.Headers.Authorization = new AuthenticationHeaderValue("Api-Key", apiKey);
+        }
+        catch (FormatException)
+        {
+            throw new InvalidOperationException("The API key is not valid for an HTTP authorization header.");
+        }
+        request.Headers.Add("x-folder-id", folderId);
+        request.Content = new StringContent(payload, Encoding.UTF8, "application/json");
+
+        using var response = await httpClient.SendAsync(request, cancellationToken);
+        var responseBody = await response.Content.ReadAsStringAsync(cancellationToken);
+        if (responseBody.Contains(apiKey, StringComparison.Ordinal))
+            throw new InvalidOperationException("The Qwen response contains the API key and was not saved.");
+
+        await File.WriteAllTextAsync(ResponseFileName, responseBody, cancellationToken);
+
+        if (!response.IsSuccessStatusCode)
+        {
+            var prefix = response.StatusCode is HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden
+                ? "Authentication or authorization failed"
+                : "Yandex Qwen request failed";
+            var detail = string.IsNullOrWhiteSpace(responseBody) ? "No error details were returned." : responseBody;
+            throw new HttpRequestException($"{prefix} (HTTP {(int)response.StatusCode}): {detail}", null, response.StatusCode);
+        }
+
+        if (string.IsNullOrWhiteSpace(responseBody))
+            throw new InvalidOperationException("The Qwen API returned an empty response.");
+
+        try
+        {
+            using var json = JsonDocument.Parse(responseBody);
+            var root = json.RootElement;
+            if (root.ValueKind != JsonValueKind.Object
+                || !root.TryGetProperty("choices", out var choices)
+                || choices.ValueKind != JsonValueKind.Array
+                || choices.GetArrayLength() == 0
+                || choices[0].ValueKind != JsonValueKind.Object
+                || !choices[0].TryGetProperty("message", out var message)
+                || message.ValueKind != JsonValueKind.Object
+                || !message.TryGetProperty("content", out var content)
+                || content.ValueKind != JsonValueKind.String)
+                throw new InvalidOperationException("Invalid Qwen response: choices[0].message.content is missing or is not a string.");
+
+            var text = content.GetString();
+            if (string.IsNullOrWhiteSpace(text))
+                throw new InvalidOperationException("The Qwen model returned no recognized text.");
+            return text;
+        }
+        catch (JsonException ex)
+        {
+            throw new InvalidOperationException("Invalid Qwen response: response is not valid JSON.", ex);
+        }
+    }
+
+    private static string GetImageMimeType(byte[] image)
+    {
+        if (image.Length >= 3 && image[0] == 0xff && image[1] == 0xd8 && image[2] == 0xff)
+            return "image/jpeg";
+        if (image.AsSpan().StartsWith(new byte[] { 0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a }))
+            return "image/png";
+        throw new InvalidOperationException("Unsupported image format. Use a JPEG or PNG image.");
+    }
+}
