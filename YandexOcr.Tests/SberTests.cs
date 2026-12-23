@@ -11,6 +11,7 @@ static class SberTests
 
     public static async Task RunAsync()
     {
+        await TestListModelsAsync();
         await File.WriteAllBytesAsync("sber.png", Png);
         await File.WriteAllTextAsync("sber-sber.txt", "legacy");
         await TestModelAsync("GigaChat-2-Max", "sber-sber-max.txt");
@@ -66,6 +67,133 @@ static class SberTests
             Check(ex.Message.Contains("Unsupported image format"), "Wrong invalid-image error.");
         }
         Check(unused.Count == 0, "Invalid image sent a request.");
+    }
+
+    private static async Task TestListModelsAsync()
+    {
+        var filesBefore = Directory.GetFiles(".");
+        var handler = new SberHandler(async (request, index) =>
+        {
+            if (index == 0)
+            {
+                Check(request.Method == HttpMethod.Post
+                    && request.RequestUri!.ToString() == "https://ngw.devices.sberbank.ru:9443/api/v2/oauth"
+                    && request.Headers.Authorization!.ToString() == $"Basic {Key}"
+                    && Guid.TryParse(request.Headers.GetValues("RqUID").Single(), out _)
+                    && request.Headers.Accept.Any(value => value.MediaType == "application/json")
+                    && request.Content!.Headers.ContentType!.MediaType == "application/x-www-form-urlencoded"
+                    && await request.Content.ReadAsStringAsync() == $"scope={Scope}", "Wrong model-list OAuth request.");
+                return Json("""{"access_token":"test-access-token"}""");
+            }
+            Check(index == 1 && request.Method == HttpMethod.Get
+                && request.RequestUri!.ToString() == "https://api.giga.chat/v1/models"
+                && request.Headers.Authorization!.ToString() == $"Bearer {Token}"
+                && request.Content is null, "Wrong model-list request.");
+            return Json("""{"data":[{"id":"model-a","name":"First model","type":"chat"},{"id":"model-b"}]}""");
+        });
+        using (var client = new HttpClient(handler))
+        {
+            var models = await new SberGigaChatOcrService(client, Key, Scope).ListModelsAsync();
+            Check(handler.Count == 2 && models.Count == 2
+                && models[0] == ("model-a", "First model", "chat")
+                && models[1] == ("model-b", null, null), "Model list was not parsed correctly.");
+        }
+
+        var displayHandler = new SberHandler((_, index) => Task.FromResult(Json(index == 0
+            ? """{"access_token":"test-access-token"}"""
+            : """{"data":[{"id":"model-a","name":"First model","type":"chat"},{"id":"model-b"}]}""")));
+        using (var client = new HttpClient(displayHandler))
+            Check(await SberModelListing.FormatAsync(new SberGigaChatOcrService(client, Key, Scope))
+                == string.Join(Environment.NewLine, "Model ID: model-a", "Model name: First model", "Model type: chat", "Model ID: model-b"),
+                "Model listing display omitted or changed fields.");
+
+        var emptyHandler = new SberHandler((_, index) => Task.FromResult(Json(index == 0
+            ? """{"access_token":"test-access-token"}""" : """{"data":[]}""")));
+        using (var client = new HttpClient(emptyHandler))
+            Check(await SberModelListing.FormatAsync(new SberGigaChatOcrService(client, Key, Scope)) == "No models returned.",
+                "Empty model list was not handled.");
+
+        foreach (var (index, status) in new[] { (0, HttpStatusCode.Unauthorized), (1, HttpStatusCode.BadRequest) })
+        {
+            var failureHandler = new SberHandler((_, requestIndex) => Task.FromResult(requestIndex == index
+                ? new HttpResponseMessage(status) { Content = new StringContent($"{Key} {Token}") }
+                : Json("""{"access_token":"test-access-token"}""")));
+            using var client = new HttpClient(failureHandler);
+            try
+            {
+                await new SberGigaChatOcrService(client, Key, Scope).ListModelsAsync();
+                throw new Exception("Model-list HTTP failure was accepted.");
+            }
+            catch (HttpRequestException ex)
+            {
+                Check(ex.StatusCode == status && ex.Message.Contains($"HTTP {(int)status}")
+                    && !ex.Message.Contains(Key) && !ex.Message.Contains(Token), "Unsafe or incorrect model-list error.");
+            }
+            Check(failureHandler.Count == index + 1, "Model-list failure was retried.");
+        }
+
+        foreach (var (index, response, expected) in new[]
+        {
+            (0, "not json", "not valid JSON"), (0, "{}", "access_token"),
+            (1, "not json", "not valid JSON"), (1, "{}", "model list"),
+            (1, """{"data":null}""", "model list"), (1, """{"data":[{}]}""", "model ID")
+        })
+        {
+            var invalidHandler = new SberHandler((_, requestIndex) => Task.FromResult(Json(requestIndex == index
+                ? response : """{"access_token":"test-access-token"}""")));
+            using var client = new HttpClient(invalidHandler);
+            try
+            {
+                await new SberGigaChatOcrService(client, Key, Scope).ListModelsAsync();
+                throw new Exception("Invalid model-list response was accepted.");
+            }
+            catch (InvalidOperationException ex)
+            {
+                Check(ex.Message.Contains(expected) && !ex.Message.Contains(Key) && !ex.Message.Contains(Token),
+                    "Unsafe or incorrect model-list response error.");
+            }
+        }
+
+        const string clientSecret = "test-client-secret";
+        var encodedKey = Convert.ToBase64String(Encoding.UTF8.GetBytes($"client-id:{clientSecret}"));
+        foreach (var (field, credential) in new[]
+        {
+            ("id", encodedKey), ("name", Token), ("type", clientSecret)
+        })
+        {
+            var credentialHandler = new SberHandler((_, index) => Task.FromResult(Json(index == 0
+                ? """{"access_token":"test-access-token"}"""
+                : JsonSerializer.Serialize(new { data = new[] { new Dictionary<string, string> { ["id"] = "model", [field] = credential } } }))));
+            using var client = new HttpClient(credentialHandler);
+            try
+            {
+                await new SberGigaChatOcrService(client, encodedKey, Scope).ListModelsAsync();
+                throw new Exception("Credential-bearing model list was accepted.");
+            }
+            catch (InvalidOperationException ex)
+            {
+                Check(ex.Message.Contains("not displayed") && !ex.Message.Contains(encodedKey)
+                    && !ex.Message.Contains(Token) && !ex.Message.Contains(clientSecret), "Model-list credential leaked.");
+            }
+        }
+        var sensitiveError = $"{encodedKey} {Token} {clientSecret}";
+        foreach (var error in new Exception[]
+                 { new HttpRequestException(sensitiveError), new IOException(sensitiveError), new OperationCanceledException(sensitiveError) })
+        {
+            var networkHandler = new SberHandler((_, _) => throw error);
+            using var client = new HttpClient(networkHandler);
+            try
+            {
+                await new SberGigaChatOcrService(client, encodedKey, Scope).ListModelsAsync();
+                throw new Exception("Network failure was accepted.");
+            }
+            catch (Exception ex) when (ex is HttpRequestException or IOException or TaskCanceledException)
+            {
+                Check(!ex.Message.Contains(encodedKey) && !ex.Message.Contains(Token) && !ex.Message.Contains(clientSecret),
+                    "Network error leaked credentials.");
+            }
+        }
+        Check(Directory.GetFiles(".").SequenceEqual(filesBefore), "Model listing saved a file.");
     }
 
     private static async Task TestModelAsync(string modelId, string outputFile, bool useDefaultModel = false)

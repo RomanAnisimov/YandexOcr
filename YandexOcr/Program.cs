@@ -30,7 +30,19 @@ try
 
     do
     {
-        if (choice is "5" or "6" or "7")
+        if (choice == "8")
+        {
+            await RunRecognitionAsync("AVAILABLE SBER MODELS", async () =>
+            {
+                var authorizationKey = secrets["Sber:AuthorizationKey"];
+                var scope = secrets["Sber:Scope"];
+                if (string.IsNullOrWhiteSpace(authorizationKey) || string.IsNullOrWhiteSpace(scope))
+                    throw new InvalidOperationException("Set Sber:AuthorizationKey and Sber:Scope in .NET User Secrets.");
+                var service = new SberGigaChatOcrService(httpClient, authorizationKey, scope);
+                return await SberModelListing.FormatAsync(service);
+            });
+        }
+        else if (choice is "5" or "6" or "7")
         {
             var modelId = choice switch
             {
@@ -151,6 +163,7 @@ static string? ReadChoice()
         Console.WriteLine("5. Sber GigaChat-2-Pro");
         Console.WriteLine("6. Sber GigaChat-2-Max");
         Console.WriteLine("7. Sber GigaChat-3-Ultra");
+        Console.WriteLine("8. List available Sber models");
         Console.WriteLine("0. Exit");
         Console.WriteLine();
         Console.Write("Enter your choice: ");
@@ -158,10 +171,10 @@ static string? ReadChoice()
         var choice = Console.ReadLine()?.Trim();
         if (choice is null or "0")
             return null;
-        if (choice is "1" or "2" or "3" or "4" or "5" or "6" or "7")
+        if (choice is "1" or "2" or "3" or "4" or "5" or "6" or "7" or "8")
             return choice;
 
-        Console.WriteLine("Invalid choice. Enter 0, 1, 2, 3, 4, 5, 6, or 7.");
+        Console.WriteLine("Invalid choice. Enter 0, 1, 2, 3, 4, 5, 6, 7, or 8.");
         Console.WriteLine();
     }
 }
@@ -190,6 +203,18 @@ static async Task RunRecognitionAsync(string name, Func<Task<string>> recognize,
     }
 
     Console.WriteLine();
+}
+
+public static class SberModelListing
+{
+    public static async Task<string> FormatAsync(SberGigaChatOcrService service)
+    {
+        var models = await service.ListModelsAsync();
+        return models.Count == 0 ? "No models returned." : string.Join(Environment.NewLine, models.Select(model =>
+            $"Model ID: {model.Id}"
+            + (string.IsNullOrWhiteSpace(model.Name) ? "" : $"{Environment.NewLine}Model name: {model.Name}")
+            + (string.IsNullOrWhiteSpace(model.Type) ? "" : $"{Environment.NewLine}Model type: {model.Type}")));
+    }
 }
 
 public static class QwenModelSelection

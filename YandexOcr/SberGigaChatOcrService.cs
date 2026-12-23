@@ -67,29 +67,7 @@ public sealed class SberGigaChatOcrService
             : image.AsSpan().StartsWith(new byte[] { 0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a }) ? "image/png"
             : throw new InvalidOperationException("Unsupported image format. Use a JPEG or PNG image.");
 
-        using var tokenRequest = new HttpRequestMessage(HttpMethod.Post, "https://ngw.devices.sberbank.ru:9443/api/v2/oauth");
-        try
-        {
-            tokenRequest.Headers.Authorization = new AuthenticationHeaderValue("Basic", authorizationKey);
-        }
-        catch (FormatException)
-        {
-            throw new InvalidOperationException("Sber:AuthorizationKey is not valid for an HTTP authorization header.");
-        }
-        tokenRequest.Headers.Add("RqUID", Guid.NewGuid().ToString());
-        tokenRequest.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
-        tokenRequest.Content = new FormUrlEncodedContent(new Dictionary<string, string> { ["scope"] = scope });
-        var tokenBody = await SendAsync(tokenRequest, "authentication", cancellationToken);
-        var token = ReadString(tokenBody, "authentication", "access_token");
-        AuthenticationHeaderValue bearer;
-        try
-        {
-            bearer = new AuthenticationHeaderValue("Bearer", token);
-        }
-        catch (FormatException)
-        {
-            throw new InvalidOperationException("Invalid GigaChat authentication response: access token is not valid for an HTTP header.");
-        }
+        var (bearer, token) = await AuthenticateAsync(cancellationToken);
 
         using var uploadRequest = new HttpRequestMessage(HttpMethod.Post, "https://api.giga.chat/v1/files");
         uploadRequest.Headers.Authorization = bearer;
@@ -135,7 +113,7 @@ public sealed class SberGigaChatOcrService
             throw new InvalidOperationException("Invalid GigaChat recognition response: response is not valid JSON.", ex);
         }
 
-        if (text.Contains(authorizationKey, StringComparison.Ordinal) || text.Contains(token, StringComparison.Ordinal))
+        if (ContainsCredential(text, token))
             throw new InvalidOperationException("The GigaChat response contains a credential and was not saved.");
 
         var outputPath = Path.GetFileNameWithoutExtension(imagePath) + outputSuffix;
@@ -145,16 +123,134 @@ public sealed class SberGigaChatOcrService
         return text;
     }
 
+    public async Task<IReadOnlyList<(string Id, string? Name, string? Type)>> ListModelsAsync(CancellationToken cancellationToken = default)
+    {
+        var (bearer, token) = await AuthenticateAsync(cancellationToken);
+        using var request = new HttpRequestMessage(HttpMethod.Get, "https://api.giga.chat/v1/models");
+        request.Headers.Authorization = bearer;
+        var body = await SendAsync(request, "model listing", cancellationToken);
+        try
+        {
+            using var json = JsonDocument.Parse(body);
+            if (json.RootElement.ValueKind != JsonValueKind.Object
+                || !json.RootElement.TryGetProperty("data", out var data) || data.ValueKind != JsonValueKind.Array)
+                throw new InvalidOperationException("Invalid GigaChat model listing response: model list is missing or invalid.");
+
+            var models = new List<(string Id, string? Name, string? Type)>();
+            foreach (var item in data.EnumerateArray())
+            {
+                if (item.ValueKind != JsonValueKind.Object
+                    || !item.TryGetProperty("id", out var id) || id.ValueKind != JsonValueKind.String
+                    || string.IsNullOrWhiteSpace(id.GetString()))
+                    throw new InvalidOperationException("Invalid GigaChat model listing response: model ID is missing.");
+                var name = item.TryGetProperty("name", out var nameValue) && nameValue.ValueKind == JsonValueKind.String
+                    ? nameValue.GetString() : null;
+                var type = item.TryGetProperty("type", out var typeValue) && typeValue.ValueKind == JsonValueKind.String
+                    ? typeValue.GetString() : null;
+                var modelId = id.GetString()!;
+                if (ContainsCredential(modelId, token) || (name is not null && ContainsCredential(name, token))
+                    || (type is not null && ContainsCredential(type, token)))
+                    throw new InvalidOperationException("The GigaChat model listing contains a credential and was not displayed.");
+                models.Add((modelId, name, type));
+            }
+            return models;
+        }
+        catch (JsonException ex)
+        {
+            throw new InvalidOperationException("Invalid GigaChat model listing response: response is not valid JSON.", ex);
+        }
+    }
+
+    private async Task<(AuthenticationHeaderValue Bearer, string Token)> AuthenticateAsync(CancellationToken cancellationToken)
+    {
+        using var tokenRequest = new HttpRequestMessage(HttpMethod.Post, "https://ngw.devices.sberbank.ru:9443/api/v2/oauth");
+        try
+        {
+            tokenRequest.Headers.Authorization = new AuthenticationHeaderValue("Basic", authorizationKey);
+        }
+        catch (FormatException)
+        {
+            throw new InvalidOperationException("Sber:AuthorizationKey is not valid for an HTTP authorization header.");
+        }
+        tokenRequest.Headers.Add("RqUID", Guid.NewGuid().ToString());
+        tokenRequest.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
+        tokenRequest.Content = new FormUrlEncodedContent(new Dictionary<string, string> { ["scope"] = scope });
+        var tokenBody = await SendAsync(tokenRequest, "authentication", cancellationToken);
+        var token = ReadString(tokenBody, "authentication", "access_token");
+        AuthenticationHeaderValue bearer;
+        try
+        {
+            bearer = new AuthenticationHeaderValue("Bearer", token);
+        }
+        catch (FormatException)
+        {
+            throw new InvalidOperationException("Invalid GigaChat authentication response: access token is not valid for an HTTP header.");
+        }
+
+        return (bearer, token);
+    }
+
+    private bool ContainsCredential(string text, string token)
+    {
+        if (text.Contains(authorizationKey, StringComparison.Ordinal) || text.Contains(token, StringComparison.Ordinal))
+            return true;
+        try
+        {
+            var decoded = Encoding.UTF8.GetString(Convert.FromBase64String(authorizationKey));
+            var separator = decoded.IndexOf(':');
+            return separator >= 0 && separator < decoded.Length - 1
+                && text.Contains(decoded[(separator + 1)..], StringComparison.Ordinal);
+        }
+        catch (FormatException)
+        {
+            return false;
+        }
+    }
+
     private async Task<string> SendAsync(HttpRequestMessage request, string stage, CancellationToken cancellationToken)
     {
-        using var response = await httpClient.SendAsync(request, cancellationToken);
-        if (!response.IsSuccessStatusCode)
+        HttpResponseMessage response;
+        try
         {
-            var kind = response.StatusCode is HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden
-                ? "authentication or authorization failed" : "request failed";
-            throw new HttpRequestException($"GigaChat {stage}: {kind} (HTTP {(int)response.StatusCode}).", null, response.StatusCode);
+            response = await httpClient.SendAsync(request, cancellationToken);
         }
-        return await response.Content.ReadAsStringAsync(cancellationToken);
+        catch (HttpRequestException)
+        {
+            throw new HttpRequestException($"GigaChat {stage}: network request failed.");
+        }
+        catch (IOException)
+        {
+            throw new IOException($"GigaChat {stage}: network request failed.");
+        }
+        catch (OperationCanceledException)
+        {
+            throw new TaskCanceledException($"GigaChat {stage}: request timed out or was canceled.");
+        }
+        using (response)
+        {
+            if (!response.IsSuccessStatusCode)
+            {
+                var kind = response.StatusCode is HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden
+                    ? "authentication or authorization failed" : "request failed";
+                throw new HttpRequestException($"GigaChat {stage}: {kind} (HTTP {(int)response.StatusCode}).", null, response.StatusCode);
+            }
+            try
+            {
+                return await response.Content.ReadAsStringAsync(cancellationToken);
+            }
+            catch (HttpRequestException)
+            {
+                throw new HttpRequestException($"GigaChat {stage}: failed to read response.");
+            }
+            catch (IOException)
+            {
+                throw new IOException($"GigaChat {stage}: failed to read response.");
+            }
+            catch (OperationCanceledException)
+            {
+                throw new TaskCanceledException($"GigaChat {stage}: request timed out or was canceled.");
+            }
+        }
     }
 
     private static string ReadString(string body, string stage, string property)

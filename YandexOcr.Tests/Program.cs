@@ -387,6 +387,11 @@ static async Task TestMenuAsync()
     result = await RunAsync("""{"Temperature":0.0,"TopP":1.0,"TopK":null}""", "0\n", 0);
     Assert(!result.Output.Contains("YANDEX VISION OCR HANDWRITTEN") && result.Error.Length == 0,
         "Exit triggered a recognition attempt.");
+    result = await RunAsync("""{"Temperature":0.0,"TopP":1.0,"TopK":null}""", "8\n0\n", useSecrets: true);
+    Assert(result.Output.Contains("8. List available Sber models") && result.Output.Contains("AVAILABLE SBER MODELS")
+        && result.Output.Split("HANDWRITTEN TEXT RECOGNITION").Length == 3
+        && result.Error.Contains("Set Sber:AuthorizationKey and Sber:Scope")
+        && !result.Output.Contains("Image file path:"), "Model listing menu selection failed.");
     foreach (var (choice, model) in new[] { ("5", "GIGACHAT-2-PRO"), ("6", "GIGACHAT-2-MAX"), ("7", "GIGACHAT-3-ULTRA") })
     {
         result = await RunAsync("""{"Temperature":0.0,"TopP":1.0,"TopK":null}""", $"{choice}\n\n0\n");
