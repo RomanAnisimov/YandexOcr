@@ -30,9 +30,10 @@ try
 
     do
     {
-        if (choice == "5")
+        if (choice is "5" or "6")
         {
-            await RunRecognitionAsync("SBER GIGACHAT VISION", async () =>
+            var modelId = choice == "5" ? "GigaChat-2-Pro" : "GigaChat-2-Max";
+            await RunRecognitionAsync($"SBER {modelId.ToUpperInvariant()}", async () =>
             {
                 Console.Write("Image file path: ");
                 var sberImagePath = Console.ReadLine()?.Trim().Trim('"');
@@ -42,7 +43,7 @@ try
                 var scope = secrets["Sber:Scope"];
                 if (string.IsNullOrWhiteSpace(authorizationKey) || string.IsNullOrWhiteSpace(scope))
                     throw new InvalidOperationException("Set Sber:AuthorizationKey and Sber:Scope in .NET User Secrets.");
-                var service = new SberGigaChatOcrService(httpClient, authorizationKey, scope);
+                var service = new SberGigaChatOcrService(httpClient, authorizationKey, scope, modelId);
                 return await service.RecognizeAsync(sberImagePath);
             });
         }
@@ -142,7 +143,8 @@ static string? ReadChoice()
         Console.WriteLine("2. Qwen3.6-35B-A3B");
         Console.WriteLine("3. Qwen4-35B-A3B");
         Console.WriteLine("4. GLM 5.4");
-        Console.WriteLine("5. Sber GigaChat Vision");
+        Console.WriteLine("5. Sber GigaChat-2-Pro");
+        Console.WriteLine("6. Sber GigaChat-2-Max");
         Console.WriteLine("0. Exit");
         Console.WriteLine();
         Console.Write("Enter your choice: ");
@@ -150,10 +152,10 @@ static string? ReadChoice()
         var choice = Console.ReadLine()?.Trim();
         if (choice is null or "0")
             return null;
-        if (choice is "1" or "2" or "3" or "4" or "5")
+        if (choice is "1" or "2" or "3" or "4" or "5" or "6")
             return choice;
 
-        Console.WriteLine("Invalid choice. Enter 0, 1, 2, 3, 4, or 5.");
+        Console.WriteLine("Invalid choice. Enter 0, 1, 2, 3, 4, 5, or 6.");
         Console.WriteLine();
     }
 }

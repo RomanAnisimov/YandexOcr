@@ -31,15 +31,24 @@ public sealed class SberGigaChatOcrService
     private readonly HttpClient httpClient;
     private readonly string authorizationKey;
     private readonly string scope;
+    private readonly string modelId;
+    private readonly string outputSuffix;
 
-    public SberGigaChatOcrService(HttpClient httpClient, string authorizationKey, string scope)
+    public SberGigaChatOcrService(HttpClient httpClient, string authorizationKey, string scope, string modelId = "GigaChat-2-Pro")
     {
         ArgumentNullException.ThrowIfNull(httpClient);
         ArgumentException.ThrowIfNullOrWhiteSpace(authorizationKey);
         ArgumentException.ThrowIfNullOrWhiteSpace(scope);
+        outputSuffix = modelId switch
+        {
+            "GigaChat-2-Pro" => "-sber-pro.txt",
+            "GigaChat-2-Max" => "-sber-max.txt",
+            _ => throw new ArgumentException("Unsupported GigaChat model.", nameof(modelId))
+        };
         this.httpClient = httpClient;
         this.authorizationKey = authorizationKey;
         this.scope = scope;
+        this.modelId = modelId;
     }
 
     public async Task<string> RecognizeAsync(string imagePath, CancellationToken cancellationToken = default)
@@ -96,7 +105,7 @@ public sealed class SberGigaChatOcrService
         chatRequest.Headers.Authorization = bearer;
         var payload = JsonSerializer.Serialize(new
         {
-            model = "GigaChat-2-Pro",
+            model = modelId,
             temperature = 0.1,
             messages = new[] { new { role = "user", content = Prompt, attachments = new[] { fileId } } }
         });
@@ -128,7 +137,7 @@ public sealed class SberGigaChatOcrService
         if (text.Contains(authorizationKey, StringComparison.Ordinal) || text.Contains(token, StringComparison.Ordinal))
             throw new InvalidOperationException("The GigaChat response contains a credential and was not saved.");
 
-        var outputPath = Path.GetFileNameWithoutExtension(imagePath) + "-sber.txt";
+        var outputPath = Path.GetFileNameWithoutExtension(imagePath) + outputSuffix;
         if (string.Equals(Path.GetFullPath(imagePath), Path.GetFullPath(outputPath), StringComparison.OrdinalIgnoreCase))
             throw new InvalidOperationException("The output path would overwrite the image.");
         await File.WriteAllTextAsync(outputPath, text, new UTF8Encoding(false), cancellationToken);

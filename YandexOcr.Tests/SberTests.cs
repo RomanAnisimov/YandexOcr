@@ -12,7 +12,57 @@ static class SberTests
     public static async Task RunAsync()
     {
         await File.WriteAllBytesAsync("sber.png", Png);
-        const string text = "Первая строка,\n[неразборчиво].";
+        await File.WriteAllTextAsync("sber-sber.txt", "legacy");
+        await TestModelAsync("GigaChat-2-Max", "sber-sber-max.txt");
+        await TestModelAsync("GigaChat-2-Pro", "sber-sber-pro.txt", useDefaultModel: true);
+        Check(await File.ReadAllTextAsync("sber-sber-max.txt") == "Первая строка,\n[неразборчиво]. GigaChat-2-Max",
+            "Pro overwrote the Max result.");
+        await TestModelAsync("GigaChat-2-Max", "sber-sber-max.txt");
+        Check(await File.ReadAllTextAsync("sber-sber-pro.txt") == "Первая строка,\n[неразборчиво]. GigaChat-2-Pro"
+            && await File.ReadAllTextAsync("sber-sber.txt") == "legacy",
+            "Max overwrote the Pro or legacy result.");
+        await TestModelAsync("GigaChat-2-Pro", "sber-sber-pro.txt");
+
+        foreach (var modelId in new[] { "GigaChat-2-Pro", "GigaChat-2-Max" })
+        {
+            await TestFailureAsync(modelId, 0, HttpStatusCode.Unauthorized, "authentication", 1);
+            await TestFailureAsync(modelId, 1, HttpStatusCode.BadRequest, "image upload", 2);
+            await TestFailureAsync(modelId, 2, HttpStatusCode.Forbidden, "recognition", 3);
+            await TestInvalidResponseAsync(modelId, 0, "{}", "access_token");
+            await TestInvalidResponseAsync(modelId, 1, "not json", "not valid JSON");
+            await TestInvalidResponseAsync(modelId, 2, """{"choices":[]}""", "recognized text");
+            await TestInvalidResponseAsync(modelId, 2, """{"choices":[{"finish_reason":"length","message":{"content":"partial"}}]}""", "truncated");
+            await TestInvalidResponseAsync(modelId, 2, """{"choices":[{"message":{"content":"test-access-token"}}]}""", "not saved");
+        }
+
+        var unused = new SberHandler((_, _) => throw new Exception("Unexpected request."));
+        using var unusedClient = new HttpClient(unused);
+        try
+        {
+            _ = new SberGigaChatOcrService(unusedClient, Key, Scope, "unsupported");
+            throw new Exception("Invalid model was accepted.");
+        }
+        catch (ArgumentException ex)
+        {
+            Check(ex.ParamName == "modelId", "Wrong invalid-model error.");
+        }
+        var noRequestService = new SberGigaChatOcrService(unusedClient, Key, Scope);
+        await File.WriteAllTextAsync("not-image.txt", "not an image");
+        try
+        {
+            await noRequestService.RecognizeAsync("not-image.txt");
+            throw new Exception("Invalid image was accepted.");
+        }
+        catch (InvalidOperationException ex)
+        {
+            Check(ex.Message.Contains("Unsupported image format"), "Wrong invalid-image error.");
+        }
+        Check(unused.Count == 0, "Invalid image sent a request.");
+    }
+
+    private static async Task TestModelAsync(string modelId, string outputFile, bool useDefaultModel = false)
+    {
+        var text = $"Первая строка,\n[неразборчиво]. {modelId}";
         var handler = new SberHandler(async (request, index) =>
         {
             Check(request.Method == HttpMethod.Post, "Expected POST.");
@@ -68,7 +118,7 @@ static class SberTests
 
                 Return ONLY the transcription.
                 """;
-            Check(root.GetProperty("model").GetString() == "GigaChat-2-Pro"
+            Check(root.GetProperty("model").GetString() == modelId
                 && root.GetProperty("temperature").GetDouble() == 0.1
                 && message.GetProperty("role").GetString() == "user"
                 && message.GetProperty("content").GetString() == prompt
@@ -77,44 +127,22 @@ static class SberTests
         });
         using (var client = new HttpClient(handler))
         {
-            var service = new SberGigaChatOcrService(client, Key, Scope);
+            var service = useDefaultModel
+                ? new SberGigaChatOcrService(client, Key, Scope)
+                : new SberGigaChatOcrService(client, Key, Scope, modelId);
             Check(await service.RecognizeAsync("sber.png") == text && handler.Count == 3, "Recognition failed.");
-            Check((await File.ReadAllBytesAsync("sber-sber.txt")).SequenceEqual(new UTF8Encoding(false).GetBytes(text)),
+            Check((await File.ReadAllBytesAsync(outputFile)).SequenceEqual(new UTF8Encoding(false).GetBytes(text)),
                 "Transcription was not saved as UTF-8.");
         }
-
-        await TestFailureAsync(0, HttpStatusCode.Unauthorized, "authentication", 1);
-        await TestFailureAsync(1, HttpStatusCode.BadRequest, "image upload", 2);
-        await TestFailureAsync(2, HttpStatusCode.Forbidden, "recognition", 3);
-        await TestInvalidResponseAsync(0, "{}", "access_token");
-        await TestInvalidResponseAsync(1, "not json", "not valid JSON");
-        await TestInvalidResponseAsync(2, """{"choices":[]}""", "recognized text");
-        await TestInvalidResponseAsync(2, """{"choices":[{"finish_reason":"length","message":{"content":"partial"}}]}""", "truncated");
-        await TestInvalidResponseAsync(2, """{"choices":[{"message":{"content":"test-access-token"}}]}""", "not saved");
-
-        var unused = new SberHandler((_, _) => throw new Exception("Unexpected request."));
-        using var unusedClient = new HttpClient(unused);
-        var noRequestService = new SberGigaChatOcrService(unusedClient, Key, Scope);
-        await File.WriteAllTextAsync("not-image.txt", "not an image");
-        try
-        {
-            await noRequestService.RecognizeAsync("not-image.txt");
-            throw new Exception("Invalid image was accepted.");
-        }
-        catch (InvalidOperationException ex)
-        {
-            Check(ex.Message.Contains("Unsupported image format"), "Wrong invalid-image error.");
-        }
-        Check(unused.Count == 0, "Invalid image sent a request.");
     }
 
-    private static async Task TestFailureAsync(int failureIndex, HttpStatusCode status, string stage, int expectedRequests)
+    private static async Task TestFailureAsync(string modelId, int failureIndex, HttpStatusCode status, string stage, int expectedRequests)
     {
         var handler = new SberHandler((_, index) => Task.FromResult(index == failureIndex
             ? new HttpResponseMessage(status) { Content = new StringContent($"{Key} {Token}") }
             : Json(index == 0 ? """{"access_token":"test-access-token"}""" : """{"id":"image-id"}""")));
         using var client = new HttpClient(handler);
-        var service = new SberGigaChatOcrService(client, Key, Scope);
+        var service = new SberGigaChatOcrService(client, Key, Scope, modelId);
         await File.WriteAllBytesAsync("failure.png", Png);
         try
         {
@@ -126,15 +154,16 @@ static class SberTests
             Check(ex.StatusCode == status && ex.Message.Contains(stage) && ex.Message.Contains($"HTTP {(int)status}")
                 && !ex.Message.Contains(Key) && !ex.Message.Contains(Token), "Incorrect or unsafe API error.");
         }
-        Check(handler.Count == expectedRequests && !File.Exists("failure-sber.txt"), "Failure was retried or saved.");
+        Check(handler.Count == expectedRequests && !File.Exists("failure-sber-pro.txt")
+            && !File.Exists("failure-sber-max.txt"), "Failure was retried or saved.");
     }
 
-    private static async Task TestInvalidResponseAsync(int failureIndex, string response, string expectedMessage)
+    private static async Task TestInvalidResponseAsync(string modelId, int failureIndex, string response, string expectedMessage)
     {
         var handler = new SberHandler((_, index) => Task.FromResult(Json(index == failureIndex ? response
             : index == 0 ? """{"access_token":"test-access-token"}""" : """{"id":"image-id"}""")));
         using var client = new HttpClient(handler);
-        var service = new SberGigaChatOcrService(client, Key, Scope);
+        var service = new SberGigaChatOcrService(client, Key, Scope, modelId);
         try
         {
             await service.RecognizeAsync("failure.png");
@@ -144,7 +173,8 @@ static class SberTests
         {
             Check(ex.Message.Contains(expectedMessage), "Unexpected invalid-response error.");
         }
-        Check(handler.Count == failureIndex + 1 && !File.Exists("failure-sber.txt"), "Invalid response was saved.");
+        Check(handler.Count == failureIndex + 1 && !File.Exists("failure-sber-pro.txt")
+            && !File.Exists("failure-sber-max.txt"), "Invalid response was saved.");
     }
 
     private static HttpResponseMessage Json(string body) => new(HttpStatusCode.OK) { Content = new StringContent(body) };

@@ -1,6 +1,6 @@
 # Yandex handwriting recognition comparison
 
-This .NET 10 console application lets you select Yandex Vision OCR, Qwen3.6-35B-A3B, Qwen4-35B-A3B, GLM 5.4, or Sber GigaChat Vision to recognize a local JPEG or PNG image. The existing Yandex Vision request uses the `handwritten` model.
+This .NET 10 console application lets you select Yandex Vision OCR, Qwen3.6-35B-A3B, Qwen4-35B-A3B, GLM 5.4, or Sber GigaChat-2-Pro or GigaChat-2-Max to recognize a local JPEG or PNG image. The existing Yandex Vision request uses the `handwritten` model.
 
 Qwen4 and GLM 5.4 image input support through Yandex AI Studio has not been verified. A mocked test does not establish support; if the API rejects an image, the application reports the HTTP status and API error without falling back to another model.
 
@@ -32,11 +32,11 @@ Optionally configure Yandex the same way:
 dotnet user-secrets --project .\YandexOcr set "YandexOcr:ApiKey" "<yandex-api-key>"
 ```
 
-Run the application, select `5`, and enter a JPEG or PNG image path. Sber uses the image-capable `GigaChat-2-Pro` model, which must be available to your account. The application uploads the image to GigaChat's private file storage and sends its ID with the transcription prompt. It prints the result and overwrites `<image-name>-sber.txt` in the current working directory with UTF-8 text. Uploaded files remain in GigaChat storage; see the file documentation for deletion. Protect recognized text and uploaded images; requests may incur charges. Sber enforces a 15 MB maximum per image.
+Run the application, select `5` for `GigaChat-2-Pro` or `6` for `GigaChat-2-Max`, and enter a JPEG or PNG image path. The selected image-capable model must be available to your account. The application uploads the image to GigaChat's private file storage and sends its ID with the transcription prompt. It prints the result and overwrites `<image-name>-sber-pro.txt` or `<image-name>-sber-max.txt` in the current working directory with UTF-8 text. Existing `<image-name>-sber.txt` files are left untouched. Uploaded files remain in GigaChat storage; see the file documentation for deletion. Protect recognized text and uploaded images; requests may incur charges. Sber enforces a 15 MB maximum per image.
 
 TLS certificate validation remains enabled. If the Sber endpoints fail certificate validation, follow Sber's [certificate installation instructions](https://developers.sber.ru/docs/ru/gigachat/certificates) and your organization's trust policies; do not disable validation.
 
-Official documentation: [OAuth and API URLs](https://developers.sber.ru/docs/ru/gigachat/api/reference/rest/gigachat-api), [file upload and image attachments](https://developers.sber.ru/docs/ru/gigachat/guides/working-with-files), [chat completions](https://developers.sber.ru/docs/ru/gigachat/api/reference/rest/post-chat), and [GigaChat 2 Pro](https://developers.sber.ru/docs/ru/gigachat/models/gigachat-2-pro).
+Official documentation: [OAuth and API URLs](https://developers.sber.ru/docs/ru/gigachat/api/reference/rest/gigachat-api), [file upload and image attachments](https://developers.sber.ru/docs/ru/gigachat/guides/working-with-files), [chat completions](https://developers.sber.ru/docs/ru/gigachat/api/reference/rest/post-chat), [GigaChat 2 Pro](https://developers.sber.ru/docs/ru/gigachat/models/gigachat-2-pro), and [GigaChat 2 Max](https://developers.sber.ru/docs/ru/gigachat/models/gigachat-2-max).
 
 Both Qwen models and GLM 5.4 share these sampling settings, which do not affect Vision OCR:
 
