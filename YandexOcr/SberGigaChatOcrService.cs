@@ -1,0 +1,149 @@
+using System.Net;
+using System.Net.Http.Headers;
+using System.Text;
+using System.Text.Json;
+
+public sealed class SberGigaChatOcrService
+{
+    private const string Prompt = """
+        Transcribe all handwritten text from the image.
+        Preserve the original spelling, punctuation, and line breaks.
+        Do not correct mistakes or invent missing words.
+        Mark unreadable words as [неразборчиво].
+        Return only the recognized text.
+        """;
+    private readonly HttpClient httpClient;
+    private readonly string authorizationKey;
+    private readonly string scope;
+
+    public SberGigaChatOcrService(HttpClient httpClient, string authorizationKey, string scope)
+    {
+        ArgumentNullException.ThrowIfNull(httpClient);
+        ArgumentException.ThrowIfNullOrWhiteSpace(authorizationKey);
+        ArgumentException.ThrowIfNullOrWhiteSpace(scope);
+        this.httpClient = httpClient;
+        this.authorizationKey = authorizationKey;
+        this.scope = scope;
+    }
+
+    public async Task<string> RecognizeAsync(string imagePath, CancellationToken cancellationToken = default)
+    {
+        if (!File.Exists(imagePath))
+            throw new FileNotFoundException($"Image file not found: {imagePath}");
+
+        var imageInfo = new FileInfo(imagePath);
+        if (imageInfo.Length > 15 * 1024 * 1024)
+            throw new InvalidOperationException("The image exceeds the GigaChat 15 MB limit.");
+        var image = await File.ReadAllBytesAsync(imagePath, cancellationToken);
+        if (image.Length > 15 * 1024 * 1024)
+            throw new InvalidOperationException("The image exceeds the GigaChat 15 MB limit.");
+        var mimeType = image.AsSpan().StartsWith(new byte[] { 0xff, 0xd8, 0xff }) ? "image/jpeg"
+            : image.AsSpan().StartsWith(new byte[] { 0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a }) ? "image/png"
+            : throw new InvalidOperationException("Unsupported image format. Use a JPEG or PNG image.");
+
+        using var tokenRequest = new HttpRequestMessage(HttpMethod.Post, "https://ngw.devices.sberbank.ru:9443/api/v2/oauth");
+        try
+        {
+            tokenRequest.Headers.Authorization = new AuthenticationHeaderValue("Basic", authorizationKey);
+        }
+        catch (FormatException)
+        {
+            throw new InvalidOperationException("Sber:AuthorizationKey is not valid for an HTTP authorization header.");
+        }
+        tokenRequest.Headers.Add("RqUID", Guid.NewGuid().ToString());
+        tokenRequest.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
+        tokenRequest.Content = new FormUrlEncodedContent(new Dictionary<string, string> { ["scope"] = scope });
+        var tokenBody = await SendAsync(tokenRequest, "authentication", cancellationToken);
+        var token = ReadString(tokenBody, "authentication", "access_token");
+        AuthenticationHeaderValue bearer;
+        try
+        {
+            bearer = new AuthenticationHeaderValue("Bearer", token);
+        }
+        catch (FormatException)
+        {
+            throw new InvalidOperationException("Invalid GigaChat authentication response: access token is not valid for an HTTP header.");
+        }
+
+        using var uploadRequest = new HttpRequestMessage(HttpMethod.Post, "https://api.giga.chat/v1/files");
+        uploadRequest.Headers.Authorization = bearer;
+        var multipart = new MultipartFormDataContent();
+        uploadRequest.Content = multipart;
+        multipart.Add(new StringContent("general"), "purpose");
+        var imageContent = new ByteArrayContent(image);
+        imageContent.Headers.ContentType = new MediaTypeHeaderValue(mimeType);
+        multipart.Add(imageContent, "file", Path.GetFileName(imagePath));
+        var uploadBody = await SendAsync(uploadRequest, "image upload", cancellationToken);
+        var fileId = ReadString(uploadBody, "image upload", "id");
+
+        using var chatRequest = new HttpRequestMessage(HttpMethod.Post, "https://api.giga.chat/v1/chat/completions");
+        chatRequest.Headers.Authorization = bearer;
+        var payload = JsonSerializer.Serialize(new
+        {
+            model = "GigaChat-2-Pro",
+            messages = new[] { new { role = "user", content = Prompt, attachments = new[] { fileId } } }
+        });
+        chatRequest.Content = new StringContent(payload, Encoding.UTF8, "application/json");
+        var chatBody = await SendAsync(chatRequest, "recognition", cancellationToken);
+
+        string text;
+        try
+        {
+            using var json = JsonDocument.Parse(chatBody);
+            var root = json.RootElement;
+            if (root.ValueKind != JsonValueKind.Object
+                || !root.TryGetProperty("choices", out var choices) || choices.ValueKind != JsonValueKind.Array
+                || choices.GetArrayLength() == 0 || choices[0].ValueKind != JsonValueKind.Object
+                || !choices[0].TryGetProperty("message", out var message) || message.ValueKind != JsonValueKind.Object
+                || !message.TryGetProperty("content", out var content) || content.ValueKind != JsonValueKind.String
+                || string.IsNullOrWhiteSpace(content.GetString()))
+                throw new InvalidOperationException("Invalid GigaChat recognition response: recognized text is missing.");
+            if (choices[0].TryGetProperty("finish_reason", out var reason)
+                && reason.ValueKind == JsonValueKind.String && reason.GetString() == "length")
+                throw new InvalidOperationException("GigaChat truncated the recognition response.");
+            text = content.GetString()!;
+        }
+        catch (JsonException ex)
+        {
+            throw new InvalidOperationException("Invalid GigaChat recognition response: response is not valid JSON.", ex);
+        }
+
+        if (text.Contains(authorizationKey, StringComparison.Ordinal) || text.Contains(token, StringComparison.Ordinal))
+            throw new InvalidOperationException("The GigaChat response contains a credential and was not saved.");
+
+        var outputPath = Path.GetFileNameWithoutExtension(imagePath) + "-sber.txt";
+        if (string.Equals(Path.GetFullPath(imagePath), Path.GetFullPath(outputPath), StringComparison.OrdinalIgnoreCase))
+            throw new InvalidOperationException("The output path would overwrite the image.");
+        await File.WriteAllTextAsync(outputPath, text, new UTF8Encoding(false), cancellationToken);
+        return text;
+    }
+
+    private async Task<string> SendAsync(HttpRequestMessage request, string stage, CancellationToken cancellationToken)
+    {
+        using var response = await httpClient.SendAsync(request, cancellationToken);
+        if (!response.IsSuccessStatusCode)
+        {
+            var kind = response.StatusCode is HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden
+                ? "authentication or authorization failed" : "request failed";
+            throw new HttpRequestException($"GigaChat {stage}: {kind} (HTTP {(int)response.StatusCode}).", null, response.StatusCode);
+        }
+        return await response.Content.ReadAsStringAsync(cancellationToken);
+    }
+
+    private static string ReadString(string body, string stage, string property)
+    {
+        try
+        {
+            using var json = JsonDocument.Parse(body);
+            if (json.RootElement.ValueKind == JsonValueKind.Object
+                && json.RootElement.TryGetProperty(property, out var value)
+                && value.ValueKind == JsonValueKind.String && !string.IsNullOrWhiteSpace(value.GetString()))
+                return value.GetString()!;
+        }
+        catch (JsonException ex)
+        {
+            throw new InvalidOperationException($"Invalid GigaChat {stage} response: response is not valid JSON.", ex);
+        }
+        throw new InvalidOperationException($"Invalid GigaChat {stage} response: {property} is missing.");
+    }
+}

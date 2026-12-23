@@ -1,10 +1,10 @@
 # Yandex handwriting recognition comparison
 
-This .NET 10 console application lets you select Yandex Vision OCR, Qwen3.6-35B-A3B, Qwen4-35B-A3B, or GLM 5.4 to recognize a local JPEG or PNG image. The existing Vision request uses the `handwritten` model.
+This .NET 10 console application lets you select Yandex Vision OCR, Qwen3.6-35B-A3B, Qwen4-35B-A3B, GLM 5.4, or Sber GigaChat Vision to recognize a local JPEG or PNG image. The existing Yandex Vision request uses the `handwritten` model.
 
 Qwen4 and GLM 5.4 image input support through Yandex AI Studio has not been verified. A mocked test does not establish support; if the API rejects an image, the application reports the HTTP status and API error without falling back to another model.
 
-1. Use a Yandex Cloud API key with permission to use both Vision OCR and the Qwen model in the configured folder. Do not commit real credentials. The current program uses values hardcoded in `Program.cs`; `YandexOcr.ApiKey` in `YandexOcr\appsettings.json` is used only if the hardcoded API key is empty. The program does not currently read `YANDEX_OCR_API_KEY`.
+1. For Yandex, use a Yandex Cloud API key with permission to use the selected model in the configured folder. Set it in User Secrets as `YandexOcr:ApiKey` (see below), in the `YANDEX_OCR_API_KEY` environment variable, or as `YandexOcr.ApiKey` in `YandexOcr\appsettings.json`, in that order of precedence: environment variable, User Secrets, then appsettings. Do not commit real credentials. The previously hardcoded Yandex API key is removed; revoke or rotate it if it was a real key.
 
 2. Set the folder ID and image path in `Program.cs`. Relative image paths are resolved from the current working directory.
 3. From the solution directory, run:
@@ -14,6 +14,29 @@ Qwen4 and GLM 5.4 image input support through Yandex AI Studio has not been veri
    ```
 
 Choose a model from the menu, or enter `0` to exit. After each attempt, the menu reappears. Vision prints its HTTP status and saves its complete response as `<image-name>.json` in the current working directory. Qwen3.6, Qwen4, and GLM 5.4 save responses as `Qwen3.6Response.json`, `Qwen4Response.json`, and `Glm5.4Response.json`, respectively. Each file is overwritten on a new response from that model, including API errors; responses containing the API key are not saved. To avoid collisions with Vision output, images named `Qwen3.6Response`, `Qwen4Response`, or `Glm5.4Response` cannot be used. A failed attempt sets a nonzero exit status but does not prevent further selections. The responses may contain sensitive image text; protect them accordingly. Requests send the image to Yandex Cloud and may incur charges.
+
+## Sber GigaChat Vision
+
+Configure the existing GigaChat **Authorization Key** and **Scope** in .NET User Secrets, from the solution directory:
+
+```powershell
+dotnet user-secrets --project .\YandexOcr set "Sber:AuthorizationKey" "<authorization-key>"
+dotnet user-secrets --project .\YandexOcr set "Sber:Scope" "GIGACHAT_API_PERS"
+```
+
+Replace the placeholders with your own values; use the scope from your GigaChat project (`GIGACHAT_API_PERS`, `GIGACHAT_API_B2B`, or `GIGACHAT_API_CORP`). The ready-made authorization key already encodes Client ID and Client Secret, so neither needs to be configured separately. Do not enter real values into source files or commit them. User Secrets are stored outside the project but are **not encrypted**; protect the operating-system account and avoid exposing values in terminal history or process arguments. User Secrets are for development, not a production secret vault.
+
+Optionally configure Yandex the same way:
+
+```powershell
+dotnet user-secrets --project .\YandexOcr set "YandexOcr:ApiKey" "<yandex-api-key>"
+```
+
+Run the application, select `5`, and enter a JPEG or PNG image path. Sber uses the image-capable `GigaChat-2-Pro` model, which must be available to your account. The application uploads the image to GigaChat's private file storage and sends its ID with the transcription prompt. It prints the result and overwrites `<image-name>-sber.txt` in the current working directory with UTF-8 text. Uploaded files remain in GigaChat storage; see the file documentation for deletion. Protect recognized text and uploaded images; requests may incur charges. Sber enforces a 15 MB maximum per image.
+
+TLS certificate validation remains enabled. If the Sber endpoints fail certificate validation, follow Sber's [certificate installation instructions](https://developers.sber.ru/docs/ru/gigachat/certificates) and your organization's trust policies; do not disable validation.
+
+Official documentation: [OAuth and API URLs](https://developers.sber.ru/docs/ru/gigachat/api/reference/rest/gigachat-api), [file upload and image attachments](https://developers.sber.ru/docs/ru/gigachat/guides/working-with-files), [chat completions](https://developers.sber.ru/docs/ru/gigachat/api/reference/rest/post-chat), and [GigaChat 2 Pro](https://developers.sber.ru/docs/ru/gigachat/models/gigachat-2-pro).
 
 Both Qwen models and GLM 5.4 share these sampling settings, which do not affect Vision OCR:
 

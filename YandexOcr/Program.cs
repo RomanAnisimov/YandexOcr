@@ -1,5 +1,6 @@
 using System.Text;
 using System.Text.Json;
+using Microsoft.Extensions.Configuration;
 
 Console.OutputEncoding = Encoding.UTF8;
 
@@ -12,29 +13,47 @@ try
     var configPath = Path.Combine(AppContext.BaseDirectory, "appsettings.json");
     using var config = JsonDocument.Parse(await File.ReadAllTextAsync(configPath));
     var settings = config.RootElement.GetProperty("YandexOcr");
+    var secrets = new ConfigurationBuilder().AddUserSecrets<SberGigaChatOcrService>().Build();
     var folderId = "b1gst25uegdluvmgg6kr";
     var imagePath = "lot-13-belyj-min.jpg";
-    var apiKey = "AQVN34arYu6Au41zJEcD1sixxB_snEb3wNOQ6lhk";
-    if (string.IsNullOrWhiteSpace(apiKey))
-        apiKey = settings.GetProperty("ApiKey").GetString();
+    var apiKey = Environment.GetEnvironmentVariable("YANDEX_OCR_API_KEY")
+        ?? secrets["YandexOcr:ApiKey"]
+        ?? settings.GetProperty("ApiKey").GetString()
+        ?? "";
 
-    if (string.IsNullOrWhiteSpace(apiKey))
-        throw new InvalidOperationException("Set YANDEX_OCR_API_KEY or YandexOcr:ApiKey in appsettings.json.");
     if (string.IsNullOrWhiteSpace(folderId))
         throw new InvalidOperationException("YandexOcr:FolderId is missing in appsettings.json.");
     if (string.IsNullOrWhiteSpace(imagePath))
         throw new InvalidOperationException("YandexOcr:ImagePath is missing in appsettings.json.");
 
     using var httpClient = new HttpClient();
-    var visionService = new YandexHandwrittenOcrService(httpClient, folderId, apiKey);
 
     do
     {
-        if (choice == "1")
+        if (choice == "5")
+        {
+            await RunRecognitionAsync("SBER GIGACHAT VISION", async () =>
+            {
+                Console.Write("Image file path: ");
+                var sberImagePath = Console.ReadLine()?.Trim().Trim('"');
+                if (string.IsNullOrWhiteSpace(sberImagePath))
+                    throw new InvalidOperationException("An image file path is required.");
+                var authorizationKey = secrets["Sber:AuthorizationKey"];
+                var scope = secrets["Sber:Scope"];
+                if (string.IsNullOrWhiteSpace(authorizationKey) || string.IsNullOrWhiteSpace(scope))
+                    throw new InvalidOperationException("Set Sber:AuthorizationKey and Sber:Scope in .NET User Secrets.");
+                var service = new SberGigaChatOcrService(httpClient, authorizationKey, scope);
+                return await service.RecognizeAsync(sberImagePath);
+            });
+        }
+        else if (choice == "1")
             await RunRecognitionAsync("YANDEX VISION OCR HANDWRITTEN",
                 () =>
                 {
+                    if (string.IsNullOrWhiteSpace(apiKey))
+                        throw new InvalidOperationException("Set YANDEX_OCR_API_KEY or YandexOcr:ApiKey in User Secrets or appsettings.json.");
                     YandexQwenOcrService.EnsureNoVisionResponseCollision(imagePath);
+                    var visionService = new YandexHandwrittenOcrService(httpClient, folderId, apiKey);
                     return visionService.RecognizeAsync(imagePath);
                 }, apiKey);
         else
@@ -43,6 +62,8 @@ try
             await RunRecognitionAsync(model.Name,
                 () =>
                 {
+                    if (string.IsNullOrWhiteSpace(apiKey))
+                        throw new InvalidOperationException("Set YANDEX_OCR_API_KEY or YandexOcr:ApiKey in User Secrets or appsettings.json.");
                     if (!config.RootElement.TryGetProperty("Qwen", out var qwen)
                         || qwen.ValueKind != JsonValueKind.Object
                         || !qwen.TryGetProperty("Temperature", out var temperatureSetting)
@@ -121,6 +142,7 @@ static string? ReadChoice()
         Console.WriteLine("2. Qwen3.6-35B-A3B");
         Console.WriteLine("3. Qwen4-35B-A3B");
         Console.WriteLine("4. GLM 5.4");
+        Console.WriteLine("5. Sber GigaChat Vision");
         Console.WriteLine("0. Exit");
         Console.WriteLine();
         Console.Write("Enter your choice: ");
@@ -128,15 +150,15 @@ static string? ReadChoice()
         var choice = Console.ReadLine()?.Trim();
         if (choice is null or "0")
             return null;
-        if (choice is "1" or "2" or "3" or "4")
+        if (choice is "1" or "2" or "3" or "4" or "5")
             return choice;
 
-        Console.WriteLine("Invalid choice. Enter 0, 1, 2, 3, or 4.");
+        Console.WriteLine("Invalid choice. Enter 0, 1, 2, 3, 4, or 5.");
         Console.WriteLine();
     }
 }
 
-static async Task RunRecognitionAsync(string name, Func<Task<string>> recognize, string apiKey)
+static async Task RunRecognitionAsync(string name, Func<Task<string>> recognize, string? apiKey = null)
 {
     Console.WriteLine("================================");
     Console.WriteLine(name);
@@ -154,7 +176,8 @@ static async Task RunRecognitionAsync(string name, Func<Task<string>> recognize,
                                or InvalidOperationException or HttpRequestException or TaskCanceledException
                                or KeyNotFoundException or ArgumentException)
     {
-        Console.Error.WriteLine($"Error: {ex.Message.Replace(apiKey, "[redacted]", StringComparison.Ordinal)}");
+        var message = string.IsNullOrEmpty(apiKey) ? ex.Message : ex.Message.Replace(apiKey, "[redacted]", StringComparison.Ordinal);
+        Console.Error.WriteLine($"Error: {message}");
         Environment.ExitCode = 1;
     }
 

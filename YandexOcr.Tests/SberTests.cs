@@ -1,0 +1,146 @@
+using System.Net;
+using System.Text;
+using System.Text.Json;
+
+static class SberTests
+{
+    private const string Key = "test-authorization-key";
+    private const string Token = "test-access-token";
+    private const string Scope = "GIGACHAT_API_PERS";
+    private static readonly byte[] Png = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1];
+
+    public static async Task RunAsync()
+    {
+        await File.WriteAllBytesAsync("sber.png", Png);
+        const string text = "Первая строка,\n[неразборчиво].";
+        var handler = new SberHandler(async (request, index) =>
+        {
+            Check(request.Method == HttpMethod.Post, "Expected POST.");
+            if (index == 0)
+            {
+                Check(request.RequestUri!.ToString() == "https://ngw.devices.sberbank.ru:9443/api/v2/oauth", "Wrong OAuth URL.");
+                Check(request.Headers.Authorization!.ToString() == $"Basic {Key}", "Wrong OAuth authorization.");
+                var id = request.Headers.GetValues("RqUID").Single();
+                Check(Guid.TryParse(id, out _) && id[14] == '4', "RqUID must be a version 4 UUID.");
+                Check(request.Headers.Accept.Any(value => value.MediaType == "application/json"), "Missing OAuth Accept.");
+                Check(request.Content!.Headers.ContentType!.MediaType == "application/x-www-form-urlencoded"
+                    && await request.Content.ReadAsStringAsync() == $"scope={Scope}", "Wrong OAuth scope.");
+                return Json("""{"access_token":"test-access-token"}""");
+            }
+            Check(request.Headers.Authorization!.ToString() == $"Bearer {Token}", "Wrong bearer token.");
+            if (index == 1)
+            {
+                Check(request.RequestUri!.ToString() == "https://api.giga.chat/v1/files", "Wrong upload URL.");
+                var parts = ((MultipartFormDataContent)request.Content!).ToArray();
+                var purpose = parts.Single(part => part.Headers.ContentDisposition!.Name!.Trim('"') == "purpose");
+                var file = parts.Single(part => part.Headers.ContentDisposition!.Name!.Trim('"') == "file");
+                Check(await purpose.ReadAsStringAsync() == "general"
+                    && file.Headers.ContentType!.MediaType == "image/png"
+                    && file.Headers.ContentDisposition!.FileName!.Trim('"') == "sber.png"
+                    && (await file.ReadAsByteArrayAsync()).SequenceEqual(Png), "Wrong upload parts.");
+                return Json("""{"id":"image-id"}""");
+            }
+            Check(index == 2 && request.RequestUri!.ToString() == "https://api.giga.chat/v1/chat/completions",
+                "Wrong recognition request.");
+            using var json = JsonDocument.Parse(await request.Content!.ReadAsStringAsync());
+            var root = json.RootElement;
+            var message = root.GetProperty("messages")[0];
+            const string prompt = """
+                Transcribe all handwritten text from the image.
+                Preserve the original spelling, punctuation, and line breaks.
+                Do not correct mistakes or invent missing words.
+                Mark unreadable words as [неразборчиво].
+                Return only the recognized text.
+                """;
+            Check(root.GetProperty("model").GetString() == "GigaChat-2-Pro"
+                && message.GetProperty("role").GetString() == "user"
+                && message.GetProperty("content").GetString() == prompt
+                && message.GetProperty("attachments")[0].GetString() == "image-id", "Wrong recognition payload.");
+            return Json(JsonSerializer.Serialize(new { choices = new[] { new { message = new { content = text }, finish_reason = "stop" } } }));
+        });
+        using (var client = new HttpClient(handler))
+        {
+            var service = new SberGigaChatOcrService(client, Key, Scope);
+            Check(await service.RecognizeAsync("sber.png") == text && handler.Count == 3, "Recognition failed.");
+            Check((await File.ReadAllBytesAsync("sber-sber.txt")).SequenceEqual(new UTF8Encoding(false).GetBytes(text)),
+                "Transcription was not saved as UTF-8.");
+        }
+
+        await TestFailureAsync(0, HttpStatusCode.Unauthorized, "authentication", 1);
+        await TestFailureAsync(1, HttpStatusCode.BadRequest, "image upload", 2);
+        await TestFailureAsync(2, HttpStatusCode.Forbidden, "recognition", 3);
+        await TestInvalidResponseAsync(0, "{}", "access_token");
+        await TestInvalidResponseAsync(1, "not json", "not valid JSON");
+        await TestInvalidResponseAsync(2, """{"choices":[]}""", "recognized text");
+        await TestInvalidResponseAsync(2, """{"choices":[{"finish_reason":"length","message":{"content":"partial"}}]}""", "truncated");
+        await TestInvalidResponseAsync(2, """{"choices":[{"message":{"content":"test-access-token"}}]}""", "not saved");
+
+        var unused = new SberHandler((_, _) => throw new Exception("Unexpected request."));
+        using var unusedClient = new HttpClient(unused);
+        var noRequestService = new SberGigaChatOcrService(unusedClient, Key, Scope);
+        await File.WriteAllTextAsync("not-image.txt", "not an image");
+        try
+        {
+            await noRequestService.RecognizeAsync("not-image.txt");
+            throw new Exception("Invalid image was accepted.");
+        }
+        catch (InvalidOperationException ex)
+        {
+            Check(ex.Message.Contains("Unsupported image format"), "Wrong invalid-image error.");
+        }
+        Check(unused.Count == 0, "Invalid image sent a request.");
+    }
+
+    private static async Task TestFailureAsync(int failureIndex, HttpStatusCode status, string stage, int expectedRequests)
+    {
+        var handler = new SberHandler((_, index) => Task.FromResult(index == failureIndex
+            ? new HttpResponseMessage(status) { Content = new StringContent($"{Key} {Token}") }
+            : Json(index == 0 ? """{"access_token":"test-access-token"}""" : """{"id":"image-id"}""")));
+        using var client = new HttpClient(handler);
+        var service = new SberGigaChatOcrService(client, Key, Scope);
+        await File.WriteAllBytesAsync("failure.png", Png);
+        try
+        {
+            await service.RecognizeAsync("failure.png");
+            throw new Exception("API failure was accepted.");
+        }
+        catch (HttpRequestException ex)
+        {
+            Check(ex.StatusCode == status && ex.Message.Contains(stage) && ex.Message.Contains($"HTTP {(int)status}")
+                && !ex.Message.Contains(Key) && !ex.Message.Contains(Token), "Incorrect or unsafe API error.");
+        }
+        Check(handler.Count == expectedRequests && !File.Exists("failure-sber.txt"), "Failure was retried or saved.");
+    }
+
+    private static async Task TestInvalidResponseAsync(int failureIndex, string response, string expectedMessage)
+    {
+        var handler = new SberHandler((_, index) => Task.FromResult(Json(index == failureIndex ? response
+            : index == 0 ? """{"access_token":"test-access-token"}""" : """{"id":"image-id"}""")));
+        using var client = new HttpClient(handler);
+        var service = new SberGigaChatOcrService(client, Key, Scope);
+        try
+        {
+            await service.RecognizeAsync("failure.png");
+            throw new Exception("Invalid API response was accepted.");
+        }
+        catch (InvalidOperationException ex)
+        {
+            Check(ex.Message.Contains(expectedMessage), "Unexpected invalid-response error.");
+        }
+        Check(handler.Count == failureIndex + 1 && !File.Exists("failure-sber.txt"), "Invalid response was saved.");
+    }
+
+    private static HttpResponseMessage Json(string body) => new(HttpStatusCode.OK) { Content = new StringContent(body) };
+    private static void Check(bool condition, string message)
+    {
+        if (!condition)
+            throw new Exception(message);
+    }
+
+    private sealed class SberHandler(Func<HttpRequestMessage, int, Task<HttpResponseMessage>> respond) : HttpMessageHandler
+    {
+        public int Count { get; private set; }
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+            => respond(request, Count++);
+    }
+}

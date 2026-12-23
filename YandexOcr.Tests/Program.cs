@@ -30,8 +30,9 @@ try
     TestValidation();
     TestThinkingMode();
     await TestVisionAsync();
+    await SberTests.RunAsync();
     await TestMenuAsync();
-    Console.WriteLine("Passed: Qwen3.6, Qwen4 and GLM mocked requests (TopK and reasoning settings), thinking configuration, API errors, response collisions, secret protection, cancellation, validation, Vision, and interactive menu.");
+    Console.WriteLine("Passed: Sber OAuth, image upload and recognition, User Secrets, API errors, and menu; Yandex Qwen, GLM and Vision regression tests.");
     Console.WriteLine("Qwen4 and GLM image support was not tested against the real API.");
 }
 finally
@@ -330,10 +331,12 @@ static async Task TestMenuAsync()
     var source = Path.GetDirectoryName(typeof(YandexQwenOcrService).Assembly.Location)!;
     var appDirectory = Path.Combine(Environment.CurrentDirectory, "app");
     Directory.CreateDirectory(appDirectory);
-    foreach (var name in new[] { "YandexOcr.dll", "YandexOcr.deps.json", "YandexOcr.runtimeconfig.json" })
-        File.Copy(Path.Combine(source, name), Path.Combine(appDirectory, name));
+    foreach (var file in Directory.GetFiles(source, "*.dll"))
+        File.Copy(file, Path.Combine(appDirectory, Path.GetFileName(file)), overwrite: true);
+    foreach (var name in new[] { "YandexOcr.deps.json", "YandexOcr.runtimeconfig.json" })
+        File.Copy(Path.Combine(source, name), Path.Combine(appDirectory, name), overwrite: true);
 
-    async Task<(string Output, string Error)> RunAsync(string qwen, string input, int expectedExitCode = 1)
+    async Task<(string Output, string Error)> RunAsync(string qwen, string input, int expectedExitCode = 1, bool useSecrets = false)
     {
         await File.WriteAllTextAsync(Path.Combine(appDirectory, "appsettings.json"),
             $$"""{"YandexOcr":{"ApiKey":""},"Qwen":{{qwen}}}""");
@@ -348,6 +351,11 @@ static async Task TestMenuAsync()
             UseShellExecute = false
         };
         start.ArgumentList.Add(Path.Combine(appDirectory, "YandexOcr.dll"));
+        start.Environment["APPDATA"] = appDirectory;
+        if (useSecrets)
+            start.Environment.Remove("YANDEX_OCR_API_KEY");
+        else
+            start.Environment["YANDEX_OCR_API_KEY"] = "test-key";
         using var process = Process.Start(start) ?? throw new Exception("Failed to start application.");
         await process.StandardInput.WriteAsync(input);
         process.StandardInput.Close();
@@ -379,6 +387,22 @@ static async Task TestMenuAsync()
     result = await RunAsync("""{"Temperature":0.0,"TopP":1.0,"TopK":null}""", "0\n", 0);
     Assert(!result.Output.Contains("YANDEX VISION OCR HANDWRITTEN") && result.Error.Length == 0,
         "Exit triggered a recognition attempt.");
+    result = await RunAsync("""{"Temperature":0.0,"TopP":1.0,"TopK":null}""", "5\n\n0\n");
+    Assert(result.Output.Contains("SBER GIGACHAT VISION") && result.Error.Contains("image file path is required")
+        && result.Output.Split("HANDWRITTEN TEXT RECOGNITION").Length == 3,
+        "Sber selection or return to menu failed.");
+    result = await RunAsync("""{"Temperature":0.0,"TopP":1.0,"TopK":null}""", "5\nmissing.png\n0\n", useSecrets: true);
+    Assert(result.Error.Contains("Set Sber:AuthorizationKey and Sber:Scope"), "Missing Sber credentials were accepted.");
+    var secretDirectory = Path.Combine(appDirectory, "Microsoft", "UserSecrets", "YandexOcr-914390b3-9bc5-4cee-8bc0-756f769dc497");
+    Directory.CreateDirectory(secretDirectory);
+    await File.WriteAllTextAsync(Path.Combine(secretDirectory, "secrets.json"),
+        """{"Sber:AuthorizationKey":"test-key","Sber:Scope":"GIGACHAT_API_PERS"}""");
+    result = await RunAsync("""{"Temperature":0.0,"TopP":1.0,"TopK":null}""", "5\nmissing.png\n0\n", useSecrets: true);
+    Assert(result.Error.Contains("Image file not found:") && !result.Error.Contains("Set Sber:"),
+        "Sber User Secrets were not loaded independently of Yandex.");
+    await File.WriteAllTextAsync(Path.Combine(secretDirectory, "secrets.json"), """{"YandexOcr:ApiKey":"test-key"}""");
+    result = await RunAsync("""{"Temperature":0.0,"TopP":1.0,"TopK":null}""", "1\n0\n", useSecrets: true);
+    Assert(result.Error.Contains("Image file not found:"), "Yandex User Secrets were not loaded.");
 
     foreach (var value in new[] { "-0.1", "1.1", "1e999", "\"0.5\"", "null" })
     {
