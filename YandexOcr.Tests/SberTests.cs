@@ -27,12 +27,22 @@ static class SberTests
             && await File.ReadAllTextAsync("sber-sber-max.txt") == "Первая строка,\n[неразборчиво]. GigaChat-2-Max"
             && await File.ReadAllTextAsync("sber-sber.txt") == "legacy",
             "Ultra overwrote the Pro, Max, or legacy result.");
+        await TestModelAsync("GigaChat-3-Pro", "sber-sber-3-pro.txt");
+        Check(await File.ReadAllTextAsync("sber-sber-pro.txt") == "Первая строка,\n[неразборчиво]. GigaChat-2-Pro"
+            && await File.ReadAllTextAsync("sber-sber-max.txt") == "Первая строка,\n[неразборчиво]. GigaChat-2-Max"
+            && await File.ReadAllTextAsync("sber-sber-ultra.txt") == "Первая строка,\n[неразборчиво]. GigaChat-3-Ultra"
+            && await File.ReadAllTextAsync("sber-sber.txt") == "legacy",
+            "3-Pro overwrote another model or legacy result.");
         await TestModelAsync("GigaChat-2-Pro", "sber-sber-pro.txt");
         await TestModelAsync("GigaChat-2-Max", "sber-sber-max.txt");
         Check(await File.ReadAllTextAsync("sber-sber-ultra.txt") == "Первая строка,\n[неразборчиво]. GigaChat-3-Ultra",
             "Pro or Max overwrote the Ultra result.");
+        await TestModelAsync("GigaChat-3-Ultra", "sber-sber-ultra.txt");
+        Check(await File.ReadAllTextAsync("sber-sber-3-pro.txt") == "Первая строка,\n[неразборчиво]. GigaChat-3-Pro",
+            "An existing model overwrote the 3-Pro result.");
 
-        foreach (var modelId in new[] { "GigaChat-2-Pro", "GigaChat-2-Max", "GigaChat-3-Ultra" })
+        await TestFailureAsync("GigaChat-3-Pro", 2, HttpStatusCode.BadRequest, "recognition", 3);
+        foreach (var modelId in new[] { "GigaChat-2-Pro", "GigaChat-2-Max", "GigaChat-3-Ultra", "GigaChat-3-Pro" })
         {
             await TestFailureAsync(modelId, 0, HttpStatusCode.Unauthorized, "authentication", 1);
             await TestFailureAsync(modelId, 1, HttpStatusCode.BadRequest, "image upload", 2);
@@ -291,7 +301,8 @@ static class SberTests
                 && !ex.Message.Contains(Key) && !ex.Message.Contains(Token), "Incorrect or unsafe API error.");
         }
         Check(handler.Count == expectedRequests && !File.Exists("failure-sber-pro.txt")
-            && !File.Exists("failure-sber-max.txt") && !File.Exists("failure-sber-ultra.txt"), "Failure was retried or saved.");
+            && !File.Exists("failure-sber-max.txt") && !File.Exists("failure-sber-ultra.txt")
+            && !File.Exists("failure-sber-3-pro.txt"), "Failure was retried or saved.");
     }
 
     private static async Task TestInvalidResponseAsync(string modelId, int failureIndex, string response, string expectedMessage)
@@ -310,7 +321,8 @@ static class SberTests
             Check(ex.Message.Contains(expectedMessage), "Unexpected invalid-response error.");
         }
         Check(handler.Count == failureIndex + 1 && !File.Exists("failure-sber-pro.txt")
-            && !File.Exists("failure-sber-max.txt") && !File.Exists("failure-sber-ultra.txt"), "Invalid response was saved.");
+            && !File.Exists("failure-sber-max.txt") && !File.Exists("failure-sber-ultra.txt")
+            && !File.Exists("failure-sber-3-pro.txt"), "Invalid response was saved.");
     }
 
     private static HttpResponseMessage Json(string body) => new(HttpStatusCode.OK) { Content = new StringContent(body) };

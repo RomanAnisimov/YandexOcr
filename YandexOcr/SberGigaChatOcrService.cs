@@ -44,6 +44,7 @@ public sealed class SberGigaChatOcrService
             "GigaChat-2-Pro" => "-sber-pro.txt",
             "GigaChat-2-Max" => "-sber-max.txt",
             "GigaChat-3-Ultra" => "-sber-ultra.txt",
+            "GigaChat-3-Pro" => "-sber-3-pro.txt",
             _ => throw new ArgumentException("Unsupported GigaChat model.", nameof(modelId))
         };
         this.httpClient = httpClient;

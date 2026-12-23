@@ -42,12 +42,13 @@ try
                 return await SberModelListing.FormatAsync(service);
             });
         }
-        else if (choice is "5" or "6" or "7")
+        else if (choice is "5" or "6" or "7" or "9")
         {
             var modelId = choice switch
             {
                 "5" => "GigaChat-2-Pro",
                 "6" => "GigaChat-2-Max",
+                "9" => "GigaChat-3-Pro",
                 _ => "GigaChat-3-Ultra"
             };
             await RunRecognitionAsync($"SBER {modelId.ToUpperInvariant()}", async () =>
@@ -164,6 +165,7 @@ static string? ReadChoice()
         Console.WriteLine("6. Sber GigaChat-2-Max");
         Console.WriteLine("7. Sber GigaChat-3-Ultra");
         Console.WriteLine("8. List available Sber models");
+        Console.WriteLine("9. Sber GigaChat-3-Pro");
         Console.WriteLine("0. Exit");
         Console.WriteLine();
         Console.Write("Enter your choice: ");
@@ -171,10 +173,10 @@ static string? ReadChoice()
         var choice = Console.ReadLine()?.Trim();
         if (choice is null or "0")
             return null;
-        if (choice is "1" or "2" or "3" or "4" or "5" or "6" or "7" or "8")
+        if (choice is "1" or "2" or "3" or "4" or "5" or "6" or "7" or "8" or "9")
             return choice;
 
-        Console.WriteLine("Invalid choice. Enter 0, 1, 2, 3, 4, 5, 6, 7, or 8.");
+        Console.WriteLine("Invalid choice. Enter 0, 1, 2, 3, 4, 5, 6, 7, 8, or 9.");
         Console.WriteLine();
     }
 }

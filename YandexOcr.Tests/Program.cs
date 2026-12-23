@@ -34,6 +34,7 @@ try
     await TestMenuAsync();
     Console.WriteLine("Passed: Sber OAuth, image upload and recognition, User Secrets, API errors, and menu; Yandex Qwen, GLM and Vision regression tests.");
     Console.WriteLine("Qwen4 and GLM image support was not tested against the real API.");
+    Console.WriteLine("GigaChat-3-Pro image input support still requires live API verification.");
 }
 finally
 {
@@ -392,11 +393,12 @@ static async Task TestMenuAsync()
         && result.Output.Split("HANDWRITTEN TEXT RECOGNITION").Length == 3
         && result.Error.Contains("Set Sber:AuthorizationKey and Sber:Scope")
         && !result.Output.Contains("Image file path:"), "Model listing menu selection failed.");
-    foreach (var (choice, model) in new[] { ("5", "GIGACHAT-2-PRO"), ("6", "GIGACHAT-2-MAX"), ("7", "GIGACHAT-3-ULTRA") })
+    foreach (var (choice, model) in new[] { ("5", "GIGACHAT-2-PRO"), ("6", "GIGACHAT-2-MAX"), ("7", "GIGACHAT-3-ULTRA"), ("9", "GIGACHAT-3-PRO") })
     {
         result = await RunAsync("""{"Temperature":0.0,"TopP":1.0,"TopK":null}""", $"{choice}\n\n0\n");
         Assert(result.Output.Contains("5. Sber GigaChat-2-Pro") && result.Output.Contains("6. Sber GigaChat-2-Max")
             && result.Output.Contains("7. Sber GigaChat-3-Ultra")
+            && result.Output.Contains("9. Sber GigaChat-3-Pro")
             && result.Output.Contains($"SBER {model}") && result.Error.Contains("image file path is required")
             && result.Output.Split("HANDWRITTEN TEXT RECOGNITION").Length == 3,
             "Sber selection or return to menu failed.");
@@ -407,7 +409,7 @@ static async Task TestMenuAsync()
     Directory.CreateDirectory(secretDirectory);
     await File.WriteAllTextAsync(Path.Combine(secretDirectory, "secrets.json"),
         """{"Sber:AuthorizationKey":"test-key","Sber:Scope":"GIGACHAT_API_PERS"}""");
-    foreach (var choice in new[] { "5", "6", "7" })
+    foreach (var choice in new[] { "5", "6", "7", "9" })
     {
         result = await RunAsync("""{"Temperature":0.0,"TopP":1.0,"TopK":null}""", $"{choice}\nmissing.png\n0\n", useSecrets: true);
         Assert(result.Error.Contains("Image file not found:") && !result.Error.Contains("Set Sber:"),

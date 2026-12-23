@@ -1,6 +1,6 @@
 # Yandex handwriting recognition comparison
 
-This .NET 10 console application lets you select Yandex Vision OCR, Qwen3.6-35B-A3B, Qwen4-35B-A3B, GLM 5.4, or Sber GigaChat-2-Pro, GigaChat-2-Max, or GigaChat-3-Ultra to recognize a local JPEG or PNG image. The existing Yandex Vision request uses the `handwritten` model.
+This .NET 10 console application lets you select Yandex Vision OCR, Qwen3.6-35B-A3B, Qwen4-35B-A3B, GLM 5.4, or Sber GigaChat-2-Pro, GigaChat-2-Max, GigaChat-3-Ultra, or GigaChat-3-Pro to recognize a local JPEG or PNG image. The existing Yandex Vision request uses the `handwritten` model.
 
 Qwen4 and GLM 5.4 image input support through Yandex AI Studio has not been verified. A mocked test does not establish support; if the API rejects an image, the application reports the HTTP status and API error without falling back to another model.
 
@@ -32,7 +32,9 @@ Optionally configure Yandex the same way:
 dotnet user-secrets --project .\YandexOcr set "YandexOcr:ApiKey" "<yandex-api-key>"
 ```
 
-Run the application, select `5` for `GigaChat-2-Pro`, `6` for `GigaChat-2-Max`, or `7` for `GigaChat-3-Ultra`, and enter a JPEG or PNG image path. The selected model must be available to your account. Sber documents Ultra as available to individual users in Freemium; image input for Ultra has not been verified against the live API. The application uploads the image to GigaChat's private file storage and sends its ID with the transcription prompt. It prints the result and overwrites `<image-name>-sber-pro.txt`, `<image-name>-sber-max.txt`, or `<image-name>-sber-ultra.txt` in the current working directory with UTF-8 text. Existing `<image-name>-sber.txt` files are left untouched. Uploaded files remain in GigaChat storage; see the file documentation for deletion. Protect recognized text and uploaded images; requests may incur charges. Sber enforces a 15 MB maximum per image.
+Run the application, select `5` for `GigaChat-2-Pro`, `6` for `GigaChat-2-Max`, `7` for `GigaChat-3-Ultra`, or `9` for `GigaChat-3-Pro`, and enter a JPEG or PNG image path. The selected model must be available to your account. Sber documents Ultra as available to individual users in Freemium; image input for Ultra has not been verified against the live API. The application uploads the image to GigaChat's private file storage and sends its ID with the strict transcription prompt and `temperature = 0.1`. It prints the result and overwrites `<image-name>-sber-pro.txt`, `<image-name>-sber-max.txt`, `<image-name>-sber-ultra.txt`, or `<image-name>-sber-3-pro.txt`, respectively, in the current working directory with UTF-8 text. Results from other models and existing `<image-name>-sber.txt` files are left untouched. Uploaded files remain in GigaChat storage; see the file documentation for deletion. Protect recognized text and uploaded images; requests may incur charges. Sber enforces a 15 MB maximum per image.
+
+`GigaChat-3-Pro` was returned by a successful live `GET /v1/models` call using the existing Sber credentials, but its image input support still requires live API verification. Model availability and mocked tests do not verify handwritten OCR support. If the API rejects image input, the application reports the HTTP status, does not save a recognition result, and does not silently fall back to another model. The mocked tests do not make live API requests.
 
 Select `8` to list all models returned for the configured Sber account, including their IDs and any names or types supplied by the API. This can be used to check whether GigaChat Omni is available; listing it does not enable Omni recognition. No model list is saved.
 
