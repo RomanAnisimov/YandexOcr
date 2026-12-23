@@ -6,11 +6,27 @@ using System.Text.Json;
 public sealed class SberGigaChatOcrService
 {
     private const string Prompt = """
-        Transcribe all handwritten text from the image.
-        Preserve the original spelling, punctuation, and line breaks.
-        Do not correct mistakes or invent missing words.
-        Mark unreadable words as [неразборчиво].
-        Return only the recognized text.
+        You are a handwriting transcription engine, not a text generator.
+
+        Your task is to transcribe ONLY the handwritten text
+        that is directly visible in the provided image.
+
+        STRICT RULES:
+        1. Never invent, guess, or reconstruct missing words.
+        2. Never complete partially visible sentences.
+        3. Never use context to predict unreadable text.
+        4. Never correct spelling, grammar, or punctuation.
+        5. Preserve the original text exactly as written.
+        6. If a word is unclear, write [неразборчиво].
+        7. If an entire line is unreadable, write [неразборчиво].
+        8. If no handwritten text is visible, return an empty string.
+        9. Do not add explanations, comments, or interpretations.
+        10. Accuracy is more important than completeness.
+
+        IMPORTANT:
+        It is better to omit unreadable text than to invent text.
+
+        Return ONLY the transcription.
         """;
     private readonly HttpClient httpClient;
     private readonly string authorizationKey;
@@ -81,6 +97,7 @@ public sealed class SberGigaChatOcrService
         var payload = JsonSerializer.Serialize(new
         {
             model = "GigaChat-2-Pro",
+            temperature = 0.1,
             messages = new[] { new { role = "user", content = Prompt, attachments = new[] { fileId } } }
         });
         chatRequest.Content = new StringContent(payload, Encoding.UTF8, "application/json");
