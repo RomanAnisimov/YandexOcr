@@ -62,6 +62,18 @@ try
                         throw new InvalidOperationException("Qwen:TopK must be null or a positive integer.");
                     int? topK = topKSetting.ValueKind == JsonValueKind.Null ? null : topKSetting.GetInt32();
 
+                    bool? thinkingMode = null;
+                    if (qwen.TryGetProperty("ThinkingMode", out var thinkingSetting))
+                    {
+                        thinkingMode = thinkingSetting.ValueKind switch
+                        {
+                            JsonValueKind.Null => null,
+                            JsonValueKind.True => true,
+                            JsonValueKind.False => false,
+                            _ => throw new InvalidOperationException("Qwen:ThinkingMode must be null, true, or false.")
+                        };
+                    }
+
                     string? reasoningEffort = null;
                     if (qwen.TryGetProperty("ReasoningEffort", out var reasoningSetting))
                     {
@@ -70,11 +82,12 @@ try
                         reasoningEffort = reasoningSetting.GetString();
                     }
 
-                    var qwenService = new YandexQwenOcrService(httpClient, folderId, apiKey, model.ModelId, temperature, topP, topK, reasoningEffort);
+                    var qwenService = new YandexQwenOcrService(httpClient, folderId, apiKey, model.ModelId, temperature, topP, topK, reasoningEffort, thinkingMode);
                     Console.WriteLine($"Temperature: {temperatureSetting.GetRawText()}");
                     Console.WriteLine($"TopP: {topPSetting.GetRawText()}");
                     Console.WriteLine(topK is null ? "TopK: disabled" : $"TopK: {topK} (experimental)");
                     Console.WriteLine($"ReasoningEffort: {reasoningEffort ?? "not set (API default)"}");
+                    Console.WriteLine($"ThinkingMode: {(thinkingMode is null ? "not set (API default)" : thinkingMode.Value ? "enabled" : "disabled")}");
                     Console.WriteLine();
                     Console.WriteLine("Recognizing handwritten text...");
                     Console.WriteLine();

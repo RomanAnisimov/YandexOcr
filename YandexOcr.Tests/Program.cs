@@ -28,9 +28,10 @@ try
     await TestResponseSecretAsync();
     await TestCancellationAsync();
     TestValidation();
+    TestThinkingMode();
     await TestVisionAsync();
     await TestMenuAsync();
-    Console.WriteLine("Passed: Qwen3.6, Qwen4 and GLM mocked requests (TopK and reasoning settings), API errors, response collisions, secret protection, cancellation, validation, Vision, and interactive menu.");
+    Console.WriteLine("Passed: Qwen3.6, Qwen4 and GLM mocked requests (TopK and reasoning settings), thinking configuration, API errors, response collisions, secret protection, cancellation, validation, Vision, and interactive menu.");
     Console.WriteLine("Qwen4 and GLM image support was not tested against the real API.");
 }
 finally
@@ -59,7 +60,7 @@ static async Task TestQwenAsync(string choice, string modelId, string responseFi
     Assert(selectedModel.ModelId == modelId, "Menu selected the wrong model.");
     var temperature = modelId == "glm-5.4" ? 0.0 : 0.25;
     var topP = modelId == "glm-5.4" ? 1.0 : 0.75;
-    var service = new YandexQwenOcrService(client, "folder", "test-key", selectedModel.ModelId, temperature, topP, topK, reasoningEffort);
+    var service = new YandexQwenOcrService(client, "folder", "test-key", selectedModel.ModelId, temperature, topP, topK, reasoningEffort, thinkingMode: null);
 
     Assert(await service.RecognizeAsync(imagePath) == $"recognized text from {modelId}", "Model response text changed.");
     Assert(await File.ReadAllTextAsync(responseFile) == response, "Qwen response was not saved.");
@@ -85,6 +86,8 @@ static async Task TestQwenAsync(string choice, string modelId, string responseFi
     Assert(root.TryGetProperty("reasoning_effort", out var effort) == (reasoningEffort is not null), "Incorrect reasoning_effort presence.");
     if (reasoningEffort is not null)
         Assert(effort.GetString() == reasoningEffort, "Incorrect reasoning_effort value.");
+    Assert(!root.TryGetProperty("thinking_mode", out _) && !root.TryGetProperty("thinking", out _),
+        "Application thinking setting leaked into the API payload.");
     var message = root.GetProperty("messages")[0];
     Assert(message.GetProperty("role").GetString() == "user", "Qwen message role changed.");
     var content = message.GetProperty("content");
@@ -264,6 +267,43 @@ static void ExpectOutOfRange(Action action, string parameter)
     }
 }
 
+static void TestThinkingMode()
+{
+    var handler = new MockHandler(HttpStatusCode.OK, "{}");
+    using var client = new HttpClient(handler);
+    foreach (var model in new[] { "qwen3.6-35b-a3b", "qwen4-35b-a3b", "glm-5.4" })
+    {
+        foreach (var thinking in new[] { true, false })
+        {
+            try
+            {
+                _ = new YandexQwenOcrService(client, "folder", "test-key", model, 0, 1, thinkingMode: thinking);
+                throw new Exception($"Expected explicit thinking to be rejected for {model}.");
+            }
+            catch (ArgumentException ex)
+            {
+                Assert(ex.Message.Contains("Qwen:ThinkingMode") && ex.Message.Contains(model)
+                    && ex.Message.Contains("not verified"), "Missing model-specific thinking configuration error.");
+            }
+            foreach (var effort in new[] { "low", "medium", "high" })
+            {
+                try
+                {
+                    _ = new YandexQwenOcrService(client, "folder", "test-key", model, 0, 1,
+                        reasoningEffort: effort, thinkingMode: thinking);
+                    throw new Exception("Expected conflicting reasoning configuration to be rejected.");
+                }
+                catch (ArgumentException ex)
+                {
+                    Assert(ex.Message.Contains("Qwen:ThinkingMode") && ex.Message.Contains("Qwen:ReasoningEffort")
+                        && ex.Message.Contains("cannot both be set"), "Missing reasoning conflict error.");
+                }
+            }
+        }
+    }
+    Assert(handler.Count == 0, "Invalid thinking configuration sent a request.");
+}
+
 static async Task TestVisionAsync()
 {
     const string response = """{"result":{"textAnnotation":{"fullText":"vision text"}}}""";
@@ -333,7 +373,7 @@ static async Task TestMenuAsync()
     result = await RunAsync("""{"Temperature":0.0,"TopP":1.0,"TopK":null}""", "4\n0\n");
     var newline = Environment.NewLine;
     Assert(result.Output.Contains($"================================{newline}GLM 5.4{newline}================================{newline}{newline}"
-        + $"Temperature: 0.0{newline}TopP: 1.0{newline}TopK: disabled{newline}ReasoningEffort: not set (API default){newline}{newline}Recognizing handwritten text...")
+        + $"Temperature: 0.0{newline}TopP: 1.0{newline}TopK: disabled{newline}ReasoningEffort: not set (API default){newline}ThinkingMode: not set (API default){newline}{newline}Recognizing handwritten text...")
         && result.Output.Split("HANDWRITTEN TEXT RECOGNITION").Length == 3
         && result.Error.Contains("Image file not found:"), "GLM display or return to menu changed.");
     result = await RunAsync("""{"Temperature":0.0,"TopP":1.0,"TopK":null}""", "0\n", 0);
@@ -372,6 +412,27 @@ static async Task TestMenuAsync()
     result = await RunAsync("""{"Temperature":0,"TopP":1,"TopK":null,"ReasoningEffort":true}""", "1\n0\n");
     Assert(result.Error.Contains("Image file not found:") && !result.Error.Contains("Qwen:ReasoningEffort"),
         "ReasoningEffort affected Vision.");
+    result = await RunAsync("""{"Temperature":0,"TopP":1,"TopK":null,"ThinkingMode":null}""", "2\n0\n");
+    Assert(result.Output.Contains("ThinkingMode: not set (API default)") && result.Error.Contains("Image file not found:"),
+        "Null ThinkingMode was not accepted.");
+    foreach (var value in new[] { "\"true\"", "0", "[]", "{}" })
+    {
+        result = await RunAsync($$"""{"Temperature":0,"TopP":1,"TopK":null,"ThinkingMode":{{value}}}""", "2\n0\n");
+        Assert(result.Error.Contains("Qwen:ThinkingMode must be null, true, or false")
+            && !result.Error.Contains("Image file not found:"), $"Invalid ThinkingMode accepted: {value}");
+    }
+    foreach (var value in new[] { "true", "false" })
+    {
+        result = await RunAsync($$"""{"Temperature":0,"TopP":1,"TopK":null,"ThinkingMode":{{value}}}""", "2\n0\n");
+        Assert(result.Error.Contains("Qwen:ThinkingMode") && result.Error.Contains("not verified")
+            && !result.Error.Contains("Image file not found:"), $"Explicit ThinkingMode accepted: {value}");
+        result = await RunAsync($$"""{"Temperature":0,"TopP":1,"TopK":null,"ThinkingMode":{{value}},"ReasoningEffort":"low"}""", "2\n0\n");
+        Assert(result.Error.Contains("cannot both be set") && !result.Error.Contains("Image file not found:"),
+            $"Conflicting settings accepted: {value}");
+    }
+    result = await RunAsync("""{"Temperature":0,"TopP":1,"TopK":null,"ThinkingMode":true}""", "1\n0\n");
+    Assert(result.Error.Contains("Image file not found:") && !result.Error.Contains("Qwen:ThinkingMode"),
+        "ThinkingMode affected Vision.");
 }
 
 sealed class MockHandler(HttpStatusCode status, string response) : HttpMessageHandler

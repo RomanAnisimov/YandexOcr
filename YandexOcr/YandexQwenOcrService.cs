@@ -29,7 +29,7 @@ public sealed class YandexQwenOcrService
     private readonly int? topK;
     private readonly string? reasoningEffort;
 
-    public YandexQwenOcrService(HttpClient httpClient, string folderId, string apiKey, string modelId, double temperature, double topP, int? topK = null, string? reasoningEffort = null)
+    public YandexQwenOcrService(HttpClient httpClient, string folderId, string apiKey, string modelId, double temperature, double topP, int? topK = null, string? reasoningEffort = null, bool? thinkingMode = null)
     {
         ArgumentNullException.ThrowIfNull(httpClient);
         ArgumentException.ThrowIfNullOrWhiteSpace(folderId);
@@ -49,6 +49,10 @@ public sealed class YandexQwenOcrService
             throw new ArgumentOutOfRangeException(nameof(topK), "Qwen:TopK must be null or a positive integer.");
         if (reasoningEffort is not (null or "low" or "medium" or "high"))
             throw new ArgumentException("Qwen:ReasoningEffort must be null, \"low\", \"medium\", or \"high\".", nameof(reasoningEffort));
+        if (thinkingMode is not null && reasoningEffort is not null)
+            throw new ArgumentException("Qwen:ThinkingMode and Qwen:ReasoningEffort cannot both be set; set one to null.", nameof(thinkingMode));
+        if (thinkingMode is not null)
+            throw new ArgumentException($"Qwen:ThinkingMode cannot be set for {modelId}: explicit thinking control is not verified for the Chat Completions API. Set it to null.", nameof(thinkingMode));
         this.httpClient = httpClient;
         this.folderId = folderId;
         this.apiKey = apiKey;
