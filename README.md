@@ -6,7 +6,7 @@ Qwen4 and GLM 5.4 image input support through Yandex AI Studio has not been veri
 
 1. For Yandex, use a Yandex Cloud API key with permission to use the selected model in the configured folder. Set it in User Secrets as `YandexOcr:ApiKey` (see below), in the `YANDEX_OCR_API_KEY` environment variable, or as `YandexOcr.ApiKey` in `YandexOcr\appsettings.json`, in that order of precedence: environment variable, User Secrets, then appsettings. Do not commit real credentials. The previously hardcoded Yandex API key is removed; revoke or rotate it if it was a real key.
 
-2. Set the folder ID and image path in `Program.cs`. Relative image paths are resolved from the current working directory.
+2. Set the folder ID in `Program.cs`. After choosing an OCR model, enter an image file path; absolute and relative paths, including paths with spaces and paths enclosed in double quotes, are supported. Relative paths are resolved from the current working directory. Invalid or missing paths return to the menu.
 3. From the solution directory, run:
 
    ```powershell

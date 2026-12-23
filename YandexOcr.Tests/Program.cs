@@ -336,6 +336,8 @@ static async Task TestMenuAsync()
         File.Copy(file, Path.Combine(appDirectory, Path.GetFileName(file)), overwrite: true);
     foreach (var name in new[] { "YandexOcr.deps.json", "YandexOcr.runtimeconfig.json" })
         File.Copy(Path.Combine(source, name), Path.Combine(appDirectory, name), overwrite: true);
+    await File.WriteAllTextAsync(Path.Combine(appDirectory, "Qwen4Response.png"), "not an image");
+    await File.WriteAllTextAsync(Path.Combine(appDirectory, "image with spaces.png"), "not an image");
 
     async Task<(string Output, string Error)> RunAsync(string qwen, string input, int expectedExitCode = 1, bool useSecrets = false)
     {
@@ -367,7 +369,8 @@ static async Task TestMenuAsync()
         return (await output, await error);
     }
 
-    var result = await RunAsync("""{"Temperature":0.0,"TopP":1.0,"TopK":null}""", "invalid\n1\n2\n3\n3\n4\n0\n");
+    var result = await RunAsync("""{"Temperature":0.0,"TopP":1.0,"TopK":null}""",
+        "invalid\n1\nQwen4Response.png\n2\nQwen4Response.png\n3\nQwen4Response.png\n3\nQwen4Response.png\n4\nQwen4Response.png\n0\n");
     Assert(result.Output.Contains("Invalid choice.") && result.Output.Contains("YANDEX VISION OCR HANDWRITTEN")
         && result.Output.Contains("QWEN3.6-35B-A3B")
         && result.Output.Split("QWEN4-35B-A3B").Length == 3 && result.Output.Contains("Temperature: 0.0")
@@ -376,15 +379,15 @@ static async Task TestMenuAsync()
         && result.Output.Contains($"4. GLM 5.4{Environment.NewLine}")
         && result.Output.Contains($"================================{Environment.NewLine}GLM 5.4{Environment.NewLine}================================")
         && result.Output.Contains("Recognizing handwritten text...")
-        && result.Error.Split("Image file not found:").Length == 6, "Model selection or display changed.");
-    result = await RunAsync("""{"Temperature":0.0,"TopP":0.5,"TopK":20}""", "2\n0\n");
+        && result.Error.Split("collide").Length == 6, "Model selection or display changed.");
+    result = await RunAsync("""{"Temperature":0.0,"TopP":0.5,"TopK":20}""", "2\nQwen4Response.png\n0\n");
     Assert(result.Output.Contains("TopK: 20 (experimental)"), "Experimental TopK is not displayed.");
-    result = await RunAsync("""{"Temperature":0.0,"TopP":1.0,"TopK":null}""", "4\n0\n");
+    result = await RunAsync("""{"Temperature":0.0,"TopP":1.0,"TopK":null}""", "4\nQwen4Response.png\n0\n");
     var newline = Environment.NewLine;
     Assert(result.Output.Contains($"================================{newline}GLM 5.4{newline}================================{newline}{newline}"
-        + $"Temperature: 0.0{newline}TopP: 1.0{newline}TopK: disabled{newline}ReasoningEffort: not set (API default){newline}ThinkingMode: not set (API default){newline}{newline}Recognizing handwritten text...")
+        + $"Image file path: Temperature: 0.0{newline}TopP: 1.0{newline}TopK: disabled{newline}ReasoningEffort: not set (API default){newline}ThinkingMode: not set (API default){newline}{newline}Recognizing handwritten text...")
         && result.Output.Split("HANDWRITTEN TEXT RECOGNITION").Length == 3
-        && result.Error.Contains("Image file not found:"), "GLM display or return to menu changed.");
+        && result.Error.Contains("collide"), "GLM display or return to menu changed.");
     result = await RunAsync("""{"Temperature":0.0,"TopP":1.0,"TopK":null}""", "0\n", 0);
     Assert(!result.Output.Contains("YANDEX VISION OCR HANDWRITTEN") && result.Error.Length == 0,
         "Exit triggered a recognition attempt.");
@@ -393,17 +396,39 @@ static async Task TestMenuAsync()
         && result.Output.Split("HANDWRITTEN TEXT RECOGNITION").Length == 3
         && result.Error.Contains("Set Sber:AuthorizationKey and Sber:Scope")
         && !result.Output.Contains("Image file path:"), "Model listing menu selection failed.");
-    foreach (var (choice, model) in new[] { ("5", "GIGACHAT-2-PRO"), ("6", "GIGACHAT-2-MAX"), ("7", "GIGACHAT-3-ULTRA"), ("9", "GIGACHAT-3-PRO") })
+    foreach (var (choice, model) in new[]
     {
-        result = await RunAsync("""{"Temperature":0.0,"TopP":1.0,"TopK":null}""", $"{choice}\n\n0\n");
-        Assert(result.Output.Contains("5. Sber GigaChat-2-Pro") && result.Output.Contains("6. Sber GigaChat-2-Max")
-            && result.Output.Contains("7. Sber GigaChat-3-Ultra")
-            && result.Output.Contains("9. Sber GigaChat-3-Pro")
-            && result.Output.Contains($"SBER {model}") && result.Error.Contains("image file path is required")
-            && result.Output.Split("HANDWRITTEN TEXT RECOGNITION").Length == 3,
-            "Sber selection or return to menu failed.");
-        result = await RunAsync("""{"Temperature":0.0,"TopP":1.0,"TopK":null}""", $"{choice}\nmissing.png\n0\n", useSecrets: true);
-        Assert(result.Error.Contains("Set Sber:AuthorizationKey and Sber:Scope"), "Missing Sber credentials were accepted.");
+        ("1", "YANDEX VISION OCR HANDWRITTEN"), ("2", "QWEN3.6-35B-A3B"),
+        ("3", "QWEN4-35B-A3B"), ("4", "GLM 5.4"), ("5", "SBER GIGACHAT-2-PRO"),
+        ("6", "SBER GIGACHAT-2-MAX"), ("7", "SBER GIGACHAT-3-ULTRA"), ("9", "SBER GIGACHAT-3-PRO")
+    })
+    {
+        foreach (var empty in new[] { "", "   ", "\"  \"" })
+        {
+            result = await RunAsync("""{"Temperature":0.0,"TopP":1.0,"TopK":null}""", $"{choice}\n{empty}\n0\n");
+            Assert(result.Output.Contains(model) && result.Output.Contains("Image file path:")
+                && result.Error.Contains("image file path is required")
+                && result.Output.Split("HANDWRITTEN TEXT RECOGNITION").Length == 3,
+                $"Empty path or return to menu failed for {model}.");
+        }
+        result = await RunAsync("""{"Temperature":0.0,"TopP":1.0,"TopK":null}""", $"{choice}\nmissing.png\n0\n");
+        Assert(result.Error.Contains($"Image file not found: {Path.Combine(appDirectory, "missing.png")}")
+            && result.Output.Split("HANDWRITTEN TEXT RECOGNITION").Length == 3, $"Missing path failed for {model}.");
+        result = await RunAsync("""{"Temperature":0.0,"TopP":1.0,"TopK":null}""", $"{choice}\nbad\0path\n0\n");
+        Assert(result.Error.Contains("Error:") && !result.Error.Contains("Image file not found:")
+            && result.Output.Split("HANDWRITTEN TEXT RECOGNITION").Length == 3, $"Invalid path failed for {model}.");
+        foreach (var path in new[]
+        {
+            "image with spaces.png", "\"image with spaces.png\"",
+            Path.Combine(appDirectory, "image with spaces.png"), $"\"{Path.Combine(appDirectory, "image with spaces.png")}\""
+        })
+        {
+            result = await RunAsync("""{"Temperature":0.0,"TopP":1.0,"TopK":null}""", $"{choice}\n{path}\n0\n");
+            Assert(result.Output.Contains("Image file path:")
+                && result.Error.Contains(choice is "1" or "2" or "3" or "4" ? "Unsupported image format" : "Set Sber:AuthorizationKey")
+                && result.Output.Split("HANDWRITTEN TEXT RECOGNITION").Length == 3,
+                $"Valid path was not passed to {model}: {path}");
+        }
     }
     var secretDirectory = Path.Combine(appDirectory, "Microsoft", "UserSecrets", "YandexOcr-914390b3-9bc5-4cee-8bc0-756f769dc497");
     Directory.CreateDirectory(secretDirectory);
@@ -411,66 +436,66 @@ static async Task TestMenuAsync()
         """{"Sber:AuthorizationKey":"test-key","Sber:Scope":"GIGACHAT_API_PERS"}""");
     foreach (var choice in new[] { "5", "6", "7", "9" })
     {
-        result = await RunAsync("""{"Temperature":0.0,"TopP":1.0,"TopK":null}""", $"{choice}\nmissing.png\n0\n", useSecrets: true);
-        Assert(result.Error.Contains("Image file not found:") && !result.Error.Contains("Set Sber:"),
+        result = await RunAsync("""{"Temperature":0.0,"TopP":1.0,"TopK":null}""", $"{choice}\nimage with spaces.png\n0\n", useSecrets: true);
+        Assert(result.Error.Contains("Unsupported image format") && !result.Error.Contains("Set Sber:"),
             "Sber User Secrets were not loaded independently of Yandex.");
     }
     await File.WriteAllTextAsync(Path.Combine(secretDirectory, "secrets.json"), """{"YandexOcr:ApiKey":"test-key"}""");
-    result = await RunAsync("""{"Temperature":0.0,"TopP":1.0,"TopK":null}""", "1\n0\n", useSecrets: true);
-    Assert(result.Error.Contains("Image file not found:"), "Yandex User Secrets were not loaded.");
+    result = await RunAsync("""{"Temperature":0.0,"TopP":1.0,"TopK":null}""", "1\nQwen4Response.png\n0\n", useSecrets: true);
+    Assert(result.Error.Contains("collide"), "Yandex User Secrets were not loaded.");
 
     foreach (var value in new[] { "-0.1", "1.1", "1e999", "\"0.5\"", "null" })
     {
-        result = await RunAsync($$"""{"Temperature":0,"TopP":{{value}},"TopK":null}""", "2\n0\n");
+        result = await RunAsync($$"""{"Temperature":0,"TopP":{{value}},"TopK":null}""", "2\nQwen4Response.png\n0\n");
         Assert(result.Error.Contains("Qwen:TopP"), $"Invalid TopP accepted: {value}");
     }
     foreach (var value in new[] { "0", "-1", "1.5", "\"20\"", "2147483648", "true" })
     {
-        result = await RunAsync($$"""{"Temperature":0,"TopP":1,"TopK":{{value}}}""", "2\n0\n");
+        result = await RunAsync($$"""{"Temperature":0,"TopP":1,"TopK":{{value}}}""", "2\nQwen4Response.png\n0\n");
         Assert(result.Error.Contains("Qwen:TopK"), $"Invalid TopK accepted: {value}");
     }
-    result = await RunAsync("""{"Temperature":0,"TopK":null}""", "2\n0\n");
+    result = await RunAsync("""{"Temperature":0,"TopK":null}""", "2\nQwen4Response.png\n0\n");
     Assert(result.Error.Contains("Qwen:TopP"), "Missing TopP accepted.");
-    result = await RunAsync("""{"Temperature":0,"TopP":1}""", "2\n0\n");
+    result = await RunAsync("""{"Temperature":0,"TopP":1}""", "2\nQwen4Response.png\n0\n");
     Assert(result.Error.Contains("Qwen:TopK"), "Missing TopK accepted.");
     foreach (var effort in new[] { "low", "medium", "high" })
     {
-        result = await RunAsync($$"""{"Temperature":0,"TopP":1,"TopK":null,"ReasoningEffort":"{{effort}}"}""", "2\n0\n");
-        Assert(result.Output.Contains($"ReasoningEffort: {effort}") && result.Error.Contains("Image file not found:"),
+        result = await RunAsync($$"""{"Temperature":0,"TopP":1,"TopK":null,"ReasoningEffort":"{{effort}}"}""", "2\nQwen4Response.png\n0\n");
+        Assert(result.Output.Contains($"ReasoningEffort: {effort}") && result.Error.Contains("collide"),
             $"ReasoningEffort was not displayed: {effort}");
     }
-    result = await RunAsync("""{"Temperature":0,"TopP":1,"TopK":null,"ReasoningEffort":null}""", "2\n0\n");
-    Assert(result.Output.Contains("ReasoningEffort: not set (API default)") && result.Error.Contains("Image file not found:"),
+    result = await RunAsync("""{"Temperature":0,"TopP":1,"TopK":null,"ReasoningEffort":null}""", "2\nQwen4Response.png\n0\n");
+    Assert(result.Output.Contains("ReasoningEffort: not set (API default)") && result.Error.Contains("collide"),
         "Null ReasoningEffort was not displayed.");
     foreach (var value in new[] { "\"\"", "\"none\"", "\"LOW\"", "\" low \"", "0", "true", "[]", "{}" })
     {
-        result = await RunAsync($$"""{"Temperature":0,"TopP":1,"TopK":null,"ReasoningEffort":{{value}}}""", "2\n0\n");
-        Assert(result.Error.Contains("Qwen:ReasoningEffort") && !result.Error.Contains("Image file not found:"),
+        result = await RunAsync($$"""{"Temperature":0,"TopP":1,"TopK":null,"ReasoningEffort":{{value}}}""", "2\nQwen4Response.png\n0\n");
+        Assert(result.Error.Contains("Qwen:ReasoningEffort") && !result.Error.Contains("collide"),
             $"Invalid ReasoningEffort accepted: {value}");
     }
-    result = await RunAsync("""{"Temperature":0,"TopP":1,"TopK":null,"ReasoningEffort":true}""", "1\n0\n");
-    Assert(result.Error.Contains("Image file not found:") && !result.Error.Contains("Qwen:ReasoningEffort"),
+    result = await RunAsync("""{"Temperature":0,"TopP":1,"TopK":null,"ReasoningEffort":true}""", "1\nQwen4Response.png\n0\n");
+    Assert(result.Error.Contains("collide") && !result.Error.Contains("Qwen:ReasoningEffort"),
         "ReasoningEffort affected Vision.");
-    result = await RunAsync("""{"Temperature":0,"TopP":1,"TopK":null,"ThinkingMode":null}""", "2\n0\n");
-    Assert(result.Output.Contains("ThinkingMode: not set (API default)") && result.Error.Contains("Image file not found:"),
+    result = await RunAsync("""{"Temperature":0,"TopP":1,"TopK":null,"ThinkingMode":null}""", "2\nQwen4Response.png\n0\n");
+    Assert(result.Output.Contains("ThinkingMode: not set (API default)") && result.Error.Contains("collide"),
         "Null ThinkingMode was not accepted.");
     foreach (var value in new[] { "\"true\"", "0", "[]", "{}" })
     {
-        result = await RunAsync($$"""{"Temperature":0,"TopP":1,"TopK":null,"ThinkingMode":{{value}}}""", "2\n0\n");
+        result = await RunAsync($$"""{"Temperature":0,"TopP":1,"TopK":null,"ThinkingMode":{{value}}}""", "2\nQwen4Response.png\n0\n");
         Assert(result.Error.Contains("Qwen:ThinkingMode must be null, true, or false")
-            && !result.Error.Contains("Image file not found:"), $"Invalid ThinkingMode accepted: {value}");
+            && !result.Error.Contains("collide"), $"Invalid ThinkingMode accepted: {value}");
     }
     foreach (var value in new[] { "true", "false" })
     {
-        result = await RunAsync($$"""{"Temperature":0,"TopP":1,"TopK":null,"ThinkingMode":{{value}}}""", "2\n0\n");
+        result = await RunAsync($$"""{"Temperature":0,"TopP":1,"TopK":null,"ThinkingMode":{{value}}}""", "2\nQwen4Response.png\n0\n");
         Assert(result.Error.Contains("Qwen:ThinkingMode") && result.Error.Contains("not verified")
-            && !result.Error.Contains("Image file not found:"), $"Explicit ThinkingMode accepted: {value}");
-        result = await RunAsync($$"""{"Temperature":0,"TopP":1,"TopK":null,"ThinkingMode":{{value}},"ReasoningEffort":"low"}""", "2\n0\n");
-        Assert(result.Error.Contains("cannot both be set") && !result.Error.Contains("Image file not found:"),
+            && !result.Error.Contains("collide"), $"Explicit ThinkingMode accepted: {value}");
+        result = await RunAsync($$"""{"Temperature":0,"TopP":1,"TopK":null,"ThinkingMode":{{value}},"ReasoningEffort":"low"}""", "2\nQwen4Response.png\n0\n");
+        Assert(result.Error.Contains("cannot both be set") && !result.Error.Contains("collide"),
             $"Conflicting settings accepted: {value}");
     }
-    result = await RunAsync("""{"Temperature":0,"TopP":1,"TopK":null,"ThinkingMode":true}""", "1\n0\n");
-    Assert(result.Error.Contains("Image file not found:") && !result.Error.Contains("Qwen:ThinkingMode"),
+    result = await RunAsync("""{"Temperature":0,"TopP":1,"TopK":null,"ThinkingMode":true}""", "1\nQwen4Response.png\n0\n");
+    Assert(result.Error.Contains("collide") && !result.Error.Contains("Qwen:ThinkingMode"),
         "ThinkingMode affected Vision.");
 }
 

@@ -15,7 +15,6 @@ try
     var settings = config.RootElement.GetProperty("YandexOcr");
     var secrets = new ConfigurationBuilder().AddUserSecrets<SberGigaChatOcrService>().Build();
     var folderId = "b1gst25uegdluvmgg6kr";
-    var imagePath = "lot-13-belyj-min.jpg";
     var apiKey = Environment.GetEnvironmentVariable("YANDEX_OCR_API_KEY")
         ?? secrets["YandexOcr:ApiKey"]
         ?? settings.GetProperty("ApiKey").GetString()
@@ -23,9 +22,6 @@ try
 
     if (string.IsNullOrWhiteSpace(folderId))
         throw new InvalidOperationException("YandexOcr:FolderId is missing in appsettings.json.");
-    if (string.IsNullOrWhiteSpace(imagePath))
-        throw new InvalidOperationException("YandexOcr:ImagePath is missing in appsettings.json.");
-
     using var httpClient = new HttpClient();
 
     do
@@ -53,22 +49,20 @@ try
             };
             await RunRecognitionAsync($"SBER {modelId.ToUpperInvariant()}", async () =>
             {
-                Console.Write("Image file path: ");
-                var sberImagePath = Console.ReadLine()?.Trim().Trim('"');
-                if (string.IsNullOrWhiteSpace(sberImagePath))
-                    throw new InvalidOperationException("An image file path is required.");
+                var imagePath = ReadImagePath();
                 var authorizationKey = secrets["Sber:AuthorizationKey"];
                 var scope = secrets["Sber:Scope"];
                 if (string.IsNullOrWhiteSpace(authorizationKey) || string.IsNullOrWhiteSpace(scope))
                     throw new InvalidOperationException("Set Sber:AuthorizationKey and Sber:Scope in .NET User Secrets.");
                 var service = new SberGigaChatOcrService(httpClient, authorizationKey, scope, modelId);
-                return await service.RecognizeAsync(sberImagePath);
+                return await service.RecognizeAsync(imagePath);
             });
         }
         else if (choice == "1")
             await RunRecognitionAsync("YANDEX VISION OCR HANDWRITTEN",
                 () =>
                 {
+                    var imagePath = ReadImagePath();
                     if (string.IsNullOrWhiteSpace(apiKey))
                         throw new InvalidOperationException("Set YANDEX_OCR_API_KEY or YandexOcr:ApiKey in User Secrets or appsettings.json.");
                     YandexQwenOcrService.EnsureNoVisionResponseCollision(imagePath);
@@ -81,6 +75,7 @@ try
             await RunRecognitionAsync(model.Name,
                 () =>
                 {
+                    var imagePath = ReadImagePath();
                     if (string.IsNullOrWhiteSpace(apiKey))
                         throw new InvalidOperationException("Set YANDEX_OCR_API_KEY or YandexOcr:ApiKey in User Secrets or appsettings.json.");
                     if (!config.RootElement.TryGetProperty("Qwen", out var qwen)
@@ -145,6 +140,21 @@ catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or J
 {
     Console.Error.WriteLine($"Error: {ex.Message}");
     Environment.ExitCode = 1;
+}
+
+static string ReadImagePath()
+{
+    Console.Write("Image file path: ");
+    var input = Console.ReadLine()?.Trim();
+    if (input is { Length: >= 2 } && input[0] == '"' && input[^1] == '"')
+        input = input[1..^1];
+    if (string.IsNullOrWhiteSpace(input))
+        throw new InvalidOperationException("An image file path is required.");
+
+    var imagePath = Path.GetFullPath(input);
+    if (!File.Exists(imagePath))
+        throw new FileNotFoundException($"Image file not found: {imagePath}");
+    return imagePath;
 }
 
 static string? ReadChoice()
