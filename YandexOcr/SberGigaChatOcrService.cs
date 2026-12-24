@@ -2,6 +2,7 @@ using System.Net;
 using System.Net.Http.Headers;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 
 public sealed class SberGigaChatOcrService
 {
@@ -88,9 +89,12 @@ public sealed class SberGigaChatOcrService
         var payload = JsonSerializer.Serialize(new
         {
             model = modelId,
-            temperature = settings.Temperature,
+            temperature = settings.TopP is null ? (double?)settings.Temperature : null,
+            top_p = settings.TopP,
+            max_tokens = settings.MaxTokens,
+            repetition_penalty = settings.RepetitionPenalty,
             messages = new[] { new { role = "user", content = Prompt, attachments = new[] { fileId } } }
-        });
+        }, new JsonSerializerOptions { DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull });
         chatRequest.Content = new StringContent(payload, Encoding.UTF8, "application/json");
         var chatBody = await SendAsync(chatRequest, "recognition", cancellationToken);
 

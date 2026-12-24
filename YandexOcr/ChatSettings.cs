@@ -62,7 +62,7 @@ public sealed record YandexChatSettings(double Temperature, double TopP, int? To
     }
 }
 
-public sealed record SberChatSettings(double Temperature)
+public sealed record SberChatSettings(double Temperature, double? TopP = null, int? MaxTokens = null, double? RepetitionPenalty = null)
 {
     public static SberChatSettings Load(JsonElement root, string modelId)
     {
@@ -73,7 +73,31 @@ public sealed record SberChatSettings(double Temperature)
         if (!model.TryGetProperty("Temperature", out var value)
             || value.ValueKind != JsonValueKind.Number || !value.TryGetDouble(out var temperature))
             throw new InvalidOperationException($"{path}:Temperature must be a finite number greater than 0.");
-        var settings = new SberChatSettings(temperature);
+        double? topP = null;
+        if (model.TryGetProperty("TopP", out var topPValue) && topPValue.ValueKind != JsonValueKind.Null)
+        {
+            if (topPValue.ValueKind != JsonValueKind.Number || !topPValue.TryGetDouble(out var number))
+                throw new InvalidOperationException($"{path}:TopP must be null or a finite number between 0 and 1, inclusive.");
+            topP = number;
+        }
+
+        int? maxTokens = null;
+        if (model.TryGetProperty("MaxTokens", out var maxTokensValue) && maxTokensValue.ValueKind != JsonValueKind.Null)
+        {
+            if (maxTokensValue.ValueKind != JsonValueKind.Number || !maxTokensValue.TryGetInt32(out var number))
+                throw new InvalidOperationException($"{path}:MaxTokens must be null or a positive 32-bit integer.");
+            maxTokens = number;
+        }
+
+        double? repetitionPenalty = null;
+        if (model.TryGetProperty("RepetitionPenalty", out var penaltyValue) && penaltyValue.ValueKind != JsonValueKind.Null)
+        {
+            if (penaltyValue.ValueKind != JsonValueKind.Number || !penaltyValue.TryGetDouble(out var number))
+                throw new InvalidOperationException($"{path}:RepetitionPenalty must be null or a finite number greater than 0.");
+            repetitionPenalty = number;
+        }
+
+        var settings = new SberChatSettings(temperature, topP, maxTokens, repetitionPenalty);
         settings.Validate(modelId);
         return settings;
     }
@@ -82,5 +106,11 @@ public sealed record SberChatSettings(double Temperature)
     {
         if (!double.IsFinite(Temperature) || Temperature <= 0)
             throw new ArgumentOutOfRangeException("temperature", $"SberModels:{modelId}:Temperature must be a finite number greater than 0.");
+        if (TopP is double topP && (!double.IsFinite(topP) || topP < 0 || topP > 1))
+            throw new ArgumentOutOfRangeException("topP", $"SberModels:{modelId}:TopP must be null or a finite number between 0 and 1, inclusive.");
+        if (MaxTokens is <= 0)
+            throw new ArgumentOutOfRangeException("maxTokens", $"SberModels:{modelId}:MaxTokens must be null or a positive 32-bit integer.");
+        if (RepetitionPenalty is double penalty && (!double.IsFinite(penalty) || penalty <= 0))
+            throw new ArgumentOutOfRangeException("repetitionPenalty", $"SberModels:{modelId}:RepetitionPenalty must be null or a finite number greater than 0.");
     }
 }

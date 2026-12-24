@@ -32,7 +32,7 @@ Optionally configure Yandex the same way:
 dotnet user-secrets --project .\YandexOcr set "YandexOcr:ApiKey" "<yandex-api-key>"
 ```
 
-Run the application, select `5` for `GigaChat-2-Pro`, `6` for `GigaChat-2-Max`, `7` for `GigaChat-3-Ultra`, or `9` for `GigaChat-3-Pro`, and enter a JPEG or PNG image path. The selected model must be available to your account. Sber documents Ultra as available to individual users in Freemium; image input for Ultra has not been verified against the live API. The application uploads the image to GigaChat's private file storage and sends its ID with the strict transcription prompt and the selected model's `temperature` (default `0.1`). It prints the result and overwrites `<image-name>-sber-pro.txt`, `<image-name>-sber-max.txt`, `<image-name>-sber-ultra.txt`, or `<image-name>-sber-3-pro.txt`, respectively, in the current working directory with UTF-8 text. Results from other models and existing `<image-name>-sber.txt` files are left untouched. Uploaded files remain in GigaChat storage; see the file documentation for deletion. Protect recognized text and uploaded images; requests may incur charges. Sber enforces a 15 MB maximum per image.
+Run the application, select `5` for `GigaChat-2-Pro`, `6` for `GigaChat-2-Max`, `7` for `GigaChat-3-Ultra`, or `9` for `GigaChat-3-Pro`, and enter a JPEG or PNG image path. The selected model must be available to your account. Sber documents Ultra as available to individual users in Freemium; image input for Ultra has not been verified against the live API. The application uploads the image to GigaChat's private file storage and sends its ID with the strict transcription prompt and the selected model's generation settings. It prints the result and overwrites `<image-name>-sber-pro.txt`, `<image-name>-sber-max.txt`, `<image-name>-sber-ultra.txt`, or `<image-name>-sber-3-pro.txt`, respectively, in the current working directory with UTF-8 text. Results from other models and existing `<image-name>-sber.txt` files are left untouched. Uploaded files remain in GigaChat storage; see the file documentation for deletion. Protect recognized text and uploaded images; requests may incur charges. Sber enforces a 15 MB maximum per image.
 
 `GigaChat-3-Pro` was returned by a successful live `GET /v1/models` call using the existing Sber credentials, but its image input support still requires live API verification. Model availability and mocked tests do not verify handwritten OCR support. If the API rejects image input, the application reports the HTTP status, does not save a recognition result, and does not silently fall back to another model. The mocked tests do not make live API requests.
 
@@ -53,10 +53,10 @@ Each chat model has its own section in `YandexOcr\appsettings.json`. The checked
   "glm-5.4": { "Temperature": 0.0, "TopP": 1.0, "TopK": null, "ThinkingMode": null, "ReasoningEffort": "low" }
 },
 "SberModels": {
-  "GigaChat-2-Pro": { "Temperature": 0.1 },
-  "GigaChat-2-Max": { "Temperature": 0.1 },
-  "GigaChat-3-Ultra": { "Temperature": 0.1 },
-  "GigaChat-3-Pro": { "Temperature": 0.1 }
+  "GigaChat-2-Pro": { "Temperature": 0.1, "TopP": null, "MaxTokens": null, "RepetitionPenalty": null },
+  "GigaChat-2-Max": { "Temperature": 0.1, "TopP": null, "MaxTokens": null, "RepetitionPenalty": null },
+  "GigaChat-3-Ultra": { "Temperature": 0.1, "TopP": null, "MaxTokens": null, "RepetitionPenalty": null },
+  "GigaChat-3-Pro": { "Temperature": 0.1, "TopP": null, "MaxTokens": null, "RepetitionPenalty": null }
 }
 ```
 
@@ -68,7 +68,14 @@ For each Yandex model:
 - `ReasoningEffort` optionally sends `reasoning_effort` as `"low"`, `"medium"`, or `"high"`. Omit the setting or use `null` to omit the request property and leave behavior to the API. These levels request reasoning depth; neither `null` nor `"low"` is a command to disable thinking. Support and effect are model-specific, so the API may reject or ignore a level. The application does not retry or silently change the setting.
 - `ThinkingMode` is an optional application setting, not an API field. Omit it or use `null` to leave thinking control unspecified; if `ReasoningEffort` is set, it is still sent independently. Both `true` and `false` currently cause a configuration error for Qwen3.6, Qwen4, and GLM 5.4 because explicit enable/disable control has not been verified for these models on this endpoint. No request is sent. When both `ThinkingMode` and `ReasoningEffort` are non-null, the configuration is rejected as a conflict. The checked-in `ReasoningEffort` is `"low"`; set it to `null` before configuring `ThinkingMode`.
 
-For each Sber model, `Temperature` must be a finite number greater than zero. Sber's [API schema](https://developers.sber.ru/docs/files/openapi/gigachat/api.yml) describes temperatures above 2 as excessively random, but does not specify a maximum.
+For each Sber model:
+
+- `Temperature` is required and must be finite and greater than zero. Sber's [API schema](https://developers.sber.ru/docs/files/openapi/gigachat/api.yml) describes values above 2 as excessively random, but does not specify a maximum.
+- `TopP` is optional: use `null` or a finite number between 0 and 1, inclusive. When configured, the request sends `top_p` and omits `temperature`; otherwise it sends `temperature`.
+- `MaxTokens` is optional: use `null` or a positive 32-bit integer to send `max_tokens`.
+- `RepetitionPenalty` is optional: use `null` or a finite number greater than zero to send `repetition_penalty`. Sber describes `1.0` as neutral.
+
+Omitted or `null` optional Sber settings are omitted from the request. With all three null, the request uses the previous temperature-only behavior.
 
 The selected model's section must exist; Yandex's three sampling properties and Sber's `Temperature` must be present. Yandex `ReasoningEffort` and `ThinkingMode` are optional. Invalid or missing settings are reported before any API request, not clamped, replaced, or borrowed from another model. The former shared `Qwen` section is no longer read; migrate any customized values to the appropriate model sections. Model listing does not require generation settings.
 
@@ -76,7 +83,7 @@ For `dotnet run`, edit `YandexOcr\appsettings.json` before running; the build co
 
 Yandex's [Chat Completions SDK](https://github.com/yandex-cloud/yandex-ai-studio-sdk/blob/master/src/yandex_ai_studio_sdk/_chat/completions/model.py) sends `reasoning_effort`, and its [reasoning modes](https://github.com/yandex-cloud/yandex-ai-studio-sdk/blob/master/src/yandex_ai_studio_sdk/_chat/completions/config.py) list `low`, `medium`, and `high`, not `none`. Yandex's [recorded model catalog](https://github.com/yandex-ai-studio/opencode-plugin-yandex-ai-studio/blob/master/test/fixtures/aistudio/generated/models-codex.json), captured on [2026-12-09](https://github.com/yandex-ai-studio/opencode-plugin-yandex-ai-studio/blob/master/test/fixtures/aistudio/README.md), lists Qwen3.6 levels `none`, `medium`, and `high` (`none` is described as disabling reasoning), and GLM 5.4 levels `low`, `medium`, `high`, and `max`. Qwen4 is absent from that catalog. It is a historical snapshot from a different AI Studio endpoint, not proof of behavior on this application's endpoint. The full [Yandex reasoning documentation](https://aistudio.yandex.ru/docs/en/ai-studio/concepts/generation/chain-of-thought.html) was CAPTCHA-blocked; neither `none` nor explicit enable/disable behavior for these models could be confirmed on Chat Completions. This application therefore does not send `none` or offer explicit thinking control until support can be verified.
 
-Yandex's [SDK extra-query example](https://github.com/yandex-cloud/yandex-ai-studio-sdk/blob/master/examples/sync/chat/extra_query.py) illustrates `top_p` and `top_k`, but does not establish model-specific support or validate the allowed values. In a text-only live audit on 2026-12-24, all three Yandex models accepted requests with `temperature=0.0`, `top_p=1.0`, and `reasoning_effort="low"`; all four Sber models accepted `temperature=0.1`. HTTP 200 does not establish that parameters affect generation or that image input is supported. Yandex `top_k` support remains unverified. The application sends configured values unchanged and reports any rejection.
+Yandex's [SDK extra-query example](https://github.com/yandex-cloud/yandex-ai-studio-sdk/blob/master/examples/sync/chat/extra_query.py) illustrates `top_p` and `top_k`, but does not establish model-specific support or validate the allowed values. In a text-only live audit on 2026-12-24, all three Yandex models accepted requests with `temperature=0.0`, `top_p=1.0`, and `reasoning_effort="low"`; all four Sber models accepted `temperature=0.1` and separate requests combining `top_p=1.0`, `max_tokens=64`, and `repetition_penalty=1.0`. HTTP 200 does not establish that parameters affect generation or that image input is supported. Yandex `top_k` support remains unverified. The application sends selected request values unchanged and reports any rejection.
 
 Run the dependency-free mocked HTTP and menu tests with:
 

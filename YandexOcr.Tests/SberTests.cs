@@ -211,22 +211,27 @@ static class SberTests
     {
         using var config = JsonDocument.Parse("""
             {"SberModels":{
-              "GigaChat-2-Pro":{"Temperature":0.1},
-              "GigaChat-2-Max":{"Temperature":0.2},
-              "GigaChat-3-Ultra":{"Temperature":0.3},
-              "GigaChat-3-Pro":{"Temperature":0.4}
+              "GigaChat-2-Pro":{"Temperature":0.1,"TopP":null,"MaxTokens":null,"RepetitionPenalty":null},
+              "GigaChat-2-Max":{"Temperature":0.2,"TopP":0,"MaxTokens":64},
+              "GigaChat-3-Ultra":{"Temperature":0.3,"TopP":1,"RepetitionPenalty":1.7},
+              "GigaChat-3-Pro":{"Temperature":0.4,"MaxTokens":2147483647,"RepetitionPenalty":4}
             }}
             """);
-        foreach (var (model, output, temperature) in new[]
+        foreach (var (model, output, expected) in new[]
         {
-            ("GigaChat-2-Pro", "sber-sber-pro.txt", 0.1), ("GigaChat-2-Max", "sber-sber-max.txt", 0.2),
-            ("GigaChat-3-Ultra", "sber-sber-ultra.txt", 0.3), ("GigaChat-3-Pro", "sber-sber-3-pro.txt", 0.4)
+            ("GigaChat-2-Pro", "sber-sber-pro.txt", new SberChatSettings(0.1)),
+            ("GigaChat-2-Max", "sber-sber-max.txt", new SberChatSettings(0.2, TopP: 0, MaxTokens: 64)),
+            ("GigaChat-3-Ultra", "sber-sber-ultra.txt", new SberChatSettings(0.3, TopP: 1, RepetitionPenalty: 1.7)),
+            ("GigaChat-3-Pro", "sber-sber-3-pro.txt", new SberChatSettings(0.4, MaxTokens: int.MaxValue, RepetitionPenalty: 4))
         })
         {
             var settings = SberChatSettings.Load(config.RootElement, model);
-            Check(settings.Temperature == temperature, $"Wrong settings loaded for {model}.");
+            Check(settings == expected, $"Wrong settings loaded for {model}.");
             await TestModelAsync(model, output, settings: settings);
         }
+        await TestModelAsync("GigaChat-2-Pro", "sber-sber-pro.txt", settings: new SberChatSettings(0.1, MaxTokens: 64));
+        await TestModelAsync("GigaChat-2-Pro", "sber-sber-pro.txt", settings: new SberChatSettings(0.1, RepetitionPenalty: 1));
+        await TestModelAsync("GigaChat-2-Pro", "sber-sber-pro.txt", settings: new SberChatSettings(0.1, TopP: 0.5));
 
         foreach (var json in new[]
         {
@@ -251,19 +256,57 @@ static class SberTests
             }
         }
 
+        foreach (var (field, value) in new[]
+        {
+            ("TopP", "-0.01"), ("TopP", "1.01"), ("TopP", "1e999"), ("TopP", "\"0.5\""), ("TopP", "true"),
+            ("MaxTokens", "0"), ("MaxTokens", "-1"), ("MaxTokens", "1.5"), ("MaxTokens", "2147483648"),
+            ("MaxTokens", "\"64\""), ("MaxTokens", "{}"),
+            ("RepetitionPenalty", "0"), ("RepetitionPenalty", "-1"), ("RepetitionPenalty", "1e999"),
+            ("RepetitionPenalty", "\"1\""), ("RepetitionPenalty", "false")
+        })
+        {
+            using var invalid = JsonDocument.Parse("{\"SberModels\":{\"GigaChat-3-Pro\":{\"Temperature\":0.1,\""
+                + field + "\":" + value + "}}}");
+            try
+            {
+                SberChatSettings.Load(invalid.RootElement, "GigaChat-3-Pro");
+                throw new Exception($"Invalid {field} was accepted: {value}");
+            }
+            catch (Exception ex) when (ex is InvalidOperationException or ArgumentException)
+            {
+                Check(ex.Message.Contains($"SberModels:GigaChat-3-Pro:{field}"), "Sber settings error lacks its field path.");
+            }
+        }
+
         var handler = new SberHandler((_, _) => throw new Exception("Invalid settings sent a request."));
         using var client = new HttpClient(handler);
         var service = new SberGigaChatOcrService(client, Key, Scope, "GigaChat-3-Pro");
-        foreach (var temperature in new[] { 0, -0.1, double.NaN, double.PositiveInfinity })
+        foreach (var (settings, field) in new[]
+        {
+            (new SberChatSettings(0), "Temperature"),
+            (new SberChatSettings(-0.1, TopP: 0.5), "Temperature"),
+            (new SberChatSettings(double.NaN), "Temperature"),
+            (new SberChatSettings(double.PositiveInfinity), "Temperature"),
+            (new SberChatSettings(0.1, TopP: -0.01), "TopP"),
+            (new SberChatSettings(0.1, TopP: 1.01), "TopP"),
+            (new SberChatSettings(0.1, TopP: double.NaN), "TopP"),
+            (new SberChatSettings(0.1, TopP: double.PositiveInfinity), "TopP"),
+            (new SberChatSettings(0.1, MaxTokens: 0), "MaxTokens"),
+            (new SberChatSettings(0.1, MaxTokens: -1), "MaxTokens"),
+            (new SberChatSettings(0.1, RepetitionPenalty: 0), "RepetitionPenalty"),
+            (new SberChatSettings(0.1, RepetitionPenalty: -1), "RepetitionPenalty"),
+            (new SberChatSettings(0.1, RepetitionPenalty: double.NaN), "RepetitionPenalty"),
+            (new SberChatSettings(0.1, RepetitionPenalty: double.NegativeInfinity), "RepetitionPenalty")
+        })
         {
             try
             {
-                await service.RecognizeAsync("sber.png", new SberChatSettings(temperature));
-                throw new Exception("Invalid Sber temperature was accepted.");
+                await service.RecognizeAsync("sber.png", settings);
+                throw new Exception($"Invalid Sber {field} was accepted.");
             }
             catch (ArgumentOutOfRangeException ex)
             {
-                Check(ex.Message.Contains("SberModels:GigaChat-3-Pro:Temperature"), "Wrong temperature error.");
+                Check(ex.Message.Contains($"SberModels:GigaChat-3-Pro:{field}"), "Wrong settings error.");
             }
         }
         Check(handler.Count == 0, "Invalid Sber settings sent a request.");
@@ -329,10 +372,23 @@ static class SberTests
                 Return ONLY the transcription.
                 """;
             Check(root.GetProperty("model").GetString() == modelId
-                && root.GetProperty("temperature").GetDouble() == settings.Temperature
                 && message.GetProperty("role").GetString() == "user"
                 && message.GetProperty("content").GetString() == prompt
                 && message.GetProperty("attachments")[0].GetString() == "image-id", "Wrong recognition payload.");
+            Check(root.TryGetProperty("temperature", out var temperature) == (settings.TopP is null)
+                && (settings.TopP is not null || temperature.GetDouble() == settings.Temperature),
+                "Incorrect temperature presence or value.");
+            Check(root.TryGetProperty("top_p", out var topP) == settings.TopP.HasValue
+                && (!settings.TopP.HasValue || topP.GetDouble() == settings.TopP.Value),
+                "Incorrect top_p presence or value.");
+            Check(root.TryGetProperty("max_tokens", out var maxTokens) == settings.MaxTokens.HasValue
+                && (!settings.MaxTokens.HasValue || maxTokens.GetInt32() == settings.MaxTokens.Value),
+                "Incorrect max_tokens presence or value.");
+            Check(root.TryGetProperty("repetition_penalty", out var repetitionPenalty) == settings.RepetitionPenalty.HasValue
+                && (!settings.RepetitionPenalty.HasValue || repetitionPenalty.GetDouble() == settings.RepetitionPenalty.Value),
+                "Incorrect repetition_penalty presence or value.");
+            Check(root.EnumerateObject().Count() == 3 + (settings.MaxTokens.HasValue ? 1 : 0)
+                + (settings.RepetitionPenalty.HasValue ? 1 : 0), "Unexpected recognition payload fields.");
             return Json(JsonSerializer.Serialize(new { choices = new[] { new { message = new { content = text }, finish_reason = "stop" } } }));
         });
         using (var client = new HttpClient(handler))
