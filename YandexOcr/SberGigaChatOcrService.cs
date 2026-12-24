@@ -53,8 +53,10 @@ public sealed class SberGigaChatOcrService
         this.modelId = modelId;
     }
 
-    public async Task<string> RecognizeAsync(string imagePath, CancellationToken cancellationToken = default)
+    public async Task<string> RecognizeAsync(string imagePath, SberChatSettings settings, CancellationToken cancellationToken = default)
     {
+        ArgumentNullException.ThrowIfNull(settings);
+        settings.Validate(modelId);
         if (!File.Exists(imagePath))
             throw new FileNotFoundException($"Image file not found: {imagePath}");
 
@@ -86,7 +88,7 @@ public sealed class SberGigaChatOcrService
         var payload = JsonSerializer.Serialize(new
         {
             model = modelId,
-            temperature = 0.1,
+            temperature = settings.Temperature,
             messages = new[] { new { role = "user", content = Prompt, attachments = new[] { fileId } } }
         });
         chatRequest.Content = new StringContent(payload, Encoding.UTF8, "application/json");

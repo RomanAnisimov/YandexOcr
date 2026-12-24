@@ -24,16 +24,14 @@ public sealed class YandexQwenOcrService
     private readonly string apiKey;
     private readonly string modelId;
     private readonly string responseFileName;
-    private readonly double temperature;
-    private readonly double topP;
-    private readonly int? topK;
-    private readonly string? reasoningEffort;
+    private readonly YandexChatSettings settings;
 
-    public YandexQwenOcrService(HttpClient httpClient, string folderId, string apiKey, string modelId, double temperature, double topP, int? topK = null, string? reasoningEffort = null, bool? thinkingMode = null)
+    public YandexQwenOcrService(HttpClient httpClient, string folderId, string apiKey, string modelId, YandexChatSettings settings)
     {
         ArgumentNullException.ThrowIfNull(httpClient);
         ArgumentException.ThrowIfNullOrWhiteSpace(folderId);
         ArgumentException.ThrowIfNullOrWhiteSpace(apiKey);
+        ArgumentNullException.ThrowIfNull(settings);
         var responseFileName = modelId switch
         {
             "qwen3.6-35b-a3b" => "Qwen3.6Response.json",
@@ -41,27 +39,13 @@ public sealed class YandexQwenOcrService
             "glm-5.4" => "Glm5.4Response.json",
             _ => throw new ArgumentException("Unsupported multimodal model ID.", nameof(modelId))
         };
-        if (!double.IsFinite(temperature) || temperature < 0 || temperature > 1)
-            throw new ArgumentOutOfRangeException(nameof(temperature), "Qwen:Temperature must be a number between 0.0 and 1.0, inclusive.");
-        if (!double.IsFinite(topP) || topP < 0 || topP > 1)
-            throw new ArgumentOutOfRangeException(nameof(topP), "Qwen:TopP must be a number between 0.0 and 1.0, inclusive.");
-        if (topK is <= 0)
-            throw new ArgumentOutOfRangeException(nameof(topK), "Qwen:TopK must be null or a positive integer.");
-        if (reasoningEffort is not (null or "low" or "medium" or "high"))
-            throw new ArgumentException("Qwen:ReasoningEffort must be null, \"low\", \"medium\", or \"high\".", nameof(reasoningEffort));
-        if (thinkingMode is not null && reasoningEffort is not null)
-            throw new ArgumentException("Qwen:ThinkingMode and Qwen:ReasoningEffort cannot both be set; set one to null.", nameof(thinkingMode));
-        if (thinkingMode is not null)
-            throw new ArgumentException($"Qwen:ThinkingMode cannot be set for {modelId}: explicit thinking control is not verified for the Chat Completions API. Set it to null.", nameof(thinkingMode));
+        settings.Validate(modelId);
         this.httpClient = httpClient;
         this.folderId = folderId;
         this.apiKey = apiKey;
         this.modelId = modelId;
         this.responseFileName = responseFileName;
-        this.temperature = temperature;
-        this.topP = topP;
-        this.topK = topK;
-        this.reasoningEffort = reasoningEffort;
+        this.settings = settings;
     }
 
     public async Task<string> RecognizeAsync(string imagePath, CancellationToken cancellationToken = default)
@@ -75,10 +59,10 @@ public sealed class YandexQwenOcrService
         var payload = JsonSerializer.Serialize(new
         {
             model = $"gpt://{folderId}/{modelId}",
-            temperature,
-            top_p = topP,
-            top_k = topK,
-            reasoning_effort = reasoningEffort,
+            temperature = settings.Temperature,
+            top_p = settings.TopP,
+            top_k = settings.TopK,
+            reasoning_effort = settings.ReasoningEffort,
             messages = new[]
             {
                 new

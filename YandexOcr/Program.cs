@@ -54,8 +54,9 @@ try
                 var scope = secrets["Sber:Scope"];
                 if (string.IsNullOrWhiteSpace(authorizationKey) || string.IsNullOrWhiteSpace(scope))
                     throw new InvalidOperationException("Set Sber:AuthorizationKey and Sber:Scope in .NET User Secrets.");
+                var chatSettings = SberChatSettings.Load(config.RootElement, modelId);
                 var service = new SberGigaChatOcrService(httpClient, authorizationKey, scope, modelId);
-                return await service.RecognizeAsync(imagePath);
+                return await service.RecognizeAsync(imagePath, chatSettings);
             });
         }
         else if (choice == "1")
@@ -78,51 +79,14 @@ try
                     var imagePath = ReadImagePath();
                     if (string.IsNullOrWhiteSpace(apiKey))
                         throw new InvalidOperationException("Set YANDEX_OCR_API_KEY or YandexOcr:ApiKey in User Secrets or appsettings.json.");
-                    if (!config.RootElement.TryGetProperty("Qwen", out var qwen)
-                        || qwen.ValueKind != JsonValueKind.Object
-                        || !qwen.TryGetProperty("Temperature", out var temperatureSetting)
-                        || temperatureSetting.ValueKind != JsonValueKind.Number
-                        || !temperatureSetting.TryGetDouble(out var temperature))
-                        throw new InvalidOperationException("Qwen:Temperature must be a number between 0.0 and 1.0, inclusive.");
-
-                    if (!qwen.TryGetProperty("TopP", out var topPSetting)
-                        || topPSetting.ValueKind != JsonValueKind.Number
-                        || !topPSetting.TryGetDouble(out var topP))
-                        throw new InvalidOperationException("Qwen:TopP must be a number between 0.0 and 1.0, inclusive.");
-
-                    if (!qwen.TryGetProperty("TopK", out var topKSetting)
-                        || (topKSetting.ValueKind != JsonValueKind.Null
-                            && (topKSetting.ValueKind != JsonValueKind.Number
-                                || !topKSetting.TryGetInt32(out _))))
-                        throw new InvalidOperationException("Qwen:TopK must be null or a positive integer.");
-                    int? topK = topKSetting.ValueKind == JsonValueKind.Null ? null : topKSetting.GetInt32();
-
-                    bool? thinkingMode = null;
-                    if (qwen.TryGetProperty("ThinkingMode", out var thinkingSetting))
-                    {
-                        thinkingMode = thinkingSetting.ValueKind switch
-                        {
-                            JsonValueKind.Null => null,
-                            JsonValueKind.True => true,
-                            JsonValueKind.False => false,
-                            _ => throw new InvalidOperationException("Qwen:ThinkingMode must be null, true, or false.")
-                        };
-                    }
-
-                    string? reasoningEffort = null;
-                    if (qwen.TryGetProperty("ReasoningEffort", out var reasoningSetting))
-                    {
-                        if (reasoningSetting.ValueKind is not (JsonValueKind.Null or JsonValueKind.String))
-                            throw new InvalidOperationException("Qwen:ReasoningEffort must be null, \"low\", \"medium\", or \"high\".");
-                        reasoningEffort = reasoningSetting.GetString();
-                    }
-
-                    var qwenService = new YandexQwenOcrService(httpClient, folderId, apiKey, model.ModelId, temperature, topP, topK, reasoningEffort, thinkingMode);
-                    Console.WriteLine($"Temperature: {temperatureSetting.GetRawText()}");
-                    Console.WriteLine($"TopP: {topPSetting.GetRawText()}");
-                    Console.WriteLine(topK is null ? "TopK: disabled" : $"TopK: {topK} (experimental)");
-                    Console.WriteLine($"ReasoningEffort: {reasoningEffort ?? "not set (API default)"}");
-                    Console.WriteLine($"ThinkingMode: {(thinkingMode is null ? "not set (API default)" : thinkingMode.Value ? "enabled" : "disabled")}");
+                    var chatSettings = YandexChatSettings.Load(config.RootElement, model.ModelId);
+                    var modelConfig = config.RootElement.GetProperty("YandexModels").GetProperty(model.ModelId);
+                    var qwenService = new YandexQwenOcrService(httpClient, folderId, apiKey, model.ModelId, chatSettings);
+                    Console.WriteLine($"Temperature: {modelConfig.GetProperty("Temperature").GetRawText()}");
+                    Console.WriteLine($"TopP: {modelConfig.GetProperty("TopP").GetRawText()}");
+                    Console.WriteLine(chatSettings.TopK is null ? "TopK: disabled" : $"TopK: {chatSettings.TopK} (experimental)");
+                    Console.WriteLine($"ReasoningEffort: {chatSettings.ReasoningEffort ?? "not set (API default)"}");
+                    Console.WriteLine($"ThinkingMode: {(chatSettings.ThinkingMode is null ? "not set (API default)" : chatSettings.ThinkingMode.Value ? "enabled" : "disabled")}");
                     Console.WriteLine();
                     Console.WriteLine("Recognizing handwritten text...");
                     Console.WriteLine();

@@ -40,6 +40,7 @@ static class SberTests
         await TestModelAsync("GigaChat-3-Ultra", "sber-sber-ultra.txt");
         Check(await File.ReadAllTextAsync("sber-sber-3-pro.txt") == "Первая строка,\n[неразборчиво]. GigaChat-3-Pro",
             "An existing model overwrote the 3-Pro result.");
+        await TestSettingsAsync();
 
         await TestFailureAsync("GigaChat-3-Pro", 2, HttpStatusCode.BadRequest, "recognition", 3);
         foreach (var modelId in new[] { "GigaChat-2-Pro", "GigaChat-2-Max", "GigaChat-3-Ultra", "GigaChat-3-Pro" })
@@ -69,7 +70,7 @@ static class SberTests
         await File.WriteAllTextAsync("not-image.txt", "not an image");
         try
         {
-            await noRequestService.RecognizeAsync("not-image.txt");
+            await noRequestService.RecognizeAsync("not-image.txt", new SberChatSettings(0.1));
             throw new Exception("Invalid image was accepted.");
         }
         catch (InvalidOperationException ex)
@@ -206,8 +207,71 @@ static class SberTests
         Check(Directory.GetFiles(".").SequenceEqual(filesBefore), "Model listing saved a file.");
     }
 
-    private static async Task TestModelAsync(string modelId, string outputFile, bool useDefaultModel = false)
+    private static async Task TestSettingsAsync()
     {
+        using var config = JsonDocument.Parse("""
+            {"SberModels":{
+              "GigaChat-2-Pro":{"Temperature":0.1},
+              "GigaChat-2-Max":{"Temperature":0.2},
+              "GigaChat-3-Ultra":{"Temperature":0.3},
+              "GigaChat-3-Pro":{"Temperature":0.4}
+            }}
+            """);
+        foreach (var (model, output, temperature) in new[]
+        {
+            ("GigaChat-2-Pro", "sber-sber-pro.txt", 0.1), ("GigaChat-2-Max", "sber-sber-max.txt", 0.2),
+            ("GigaChat-3-Ultra", "sber-sber-ultra.txt", 0.3), ("GigaChat-3-Pro", "sber-sber-3-pro.txt", 0.4)
+        })
+        {
+            var settings = SberChatSettings.Load(config.RootElement, model);
+            Check(settings.Temperature == temperature, $"Wrong settings loaded for {model}.");
+            await TestModelAsync(model, output, settings: settings);
+        }
+
+        foreach (var json in new[]
+        {
+            "{}", """{"SberModels":{}}""", """{"SberModels":{"GigaChat-3-Pro":null}}""",
+            """{"SberModels":{"GigaChat-3-Pro":{}}}""",
+            """{"SberModels":{"GigaChat-3-Pro":{"Temperature":null}}}""",
+            """{"SberModels":{"GigaChat-3-Pro":{"Temperature":"0.1"}}}""",
+            """{"SberModels":{"GigaChat-3-Pro":{"Temperature":0}}}""",
+            """{"SberModels":{"GigaChat-3-Pro":{"Temperature":-0.1}}}""",
+            """{"SberModels":{"GigaChat-3-Pro":{"Temperature":1e999}}}"""
+        })
+        {
+            using var invalid = JsonDocument.Parse(json);
+            try
+            {
+                SberChatSettings.Load(invalid.RootElement, "GigaChat-3-Pro");
+                throw new Exception("Invalid Sber settings were accepted.");
+            }
+            catch (Exception ex) when (ex is InvalidOperationException or ArgumentException)
+            {
+                Check(ex.Message.Contains("SberModels:GigaChat-3-Pro"), "Sber settings error lacks its model path.");
+            }
+        }
+
+        var handler = new SberHandler((_, _) => throw new Exception("Invalid settings sent a request."));
+        using var client = new HttpClient(handler);
+        var service = new SberGigaChatOcrService(client, Key, Scope, "GigaChat-3-Pro");
+        foreach (var temperature in new[] { 0, -0.1, double.NaN, double.PositiveInfinity })
+        {
+            try
+            {
+                await service.RecognizeAsync("sber.png", new SberChatSettings(temperature));
+                throw new Exception("Invalid Sber temperature was accepted.");
+            }
+            catch (ArgumentOutOfRangeException ex)
+            {
+                Check(ex.Message.Contains("SberModels:GigaChat-3-Pro:Temperature"), "Wrong temperature error.");
+            }
+        }
+        Check(handler.Count == 0, "Invalid Sber settings sent a request.");
+    }
+
+    private static async Task TestModelAsync(string modelId, string outputFile, bool useDefaultModel = false, SberChatSettings? settings = null)
+    {
+        settings ??= new SberChatSettings(0.1);
         var text = $"Первая строка,\n[неразборчиво]. {modelId}";
         var handler = new SberHandler(async (request, index) =>
         {
@@ -265,7 +329,7 @@ static class SberTests
                 Return ONLY the transcription.
                 """;
             Check(root.GetProperty("model").GetString() == modelId
-                && root.GetProperty("temperature").GetDouble() == 0.1
+                && root.GetProperty("temperature").GetDouble() == settings.Temperature
                 && message.GetProperty("role").GetString() == "user"
                 && message.GetProperty("content").GetString() == prompt
                 && message.GetProperty("attachments")[0].GetString() == "image-id", "Wrong recognition payload.");
@@ -276,7 +340,7 @@ static class SberTests
             var service = useDefaultModel
                 ? new SberGigaChatOcrService(client, Key, Scope)
                 : new SberGigaChatOcrService(client, Key, Scope, modelId);
-            Check(await service.RecognizeAsync("sber.png") == text && handler.Count == 3, "Recognition failed.");
+            Check(await service.RecognizeAsync("sber.png", settings) == text && handler.Count == 3, "Recognition failed.");
             Check((await File.ReadAllBytesAsync(outputFile)).SequenceEqual(new UTF8Encoding(false).GetBytes(text)),
                 "Transcription was not saved as UTF-8.");
         }
@@ -292,7 +356,7 @@ static class SberTests
         await File.WriteAllBytesAsync("failure.png", Png);
         try
         {
-            await service.RecognizeAsync("failure.png");
+            await service.RecognizeAsync("failure.png", new SberChatSettings(0.1));
             throw new Exception("API failure was accepted.");
         }
         catch (HttpRequestException ex)
@@ -313,7 +377,7 @@ static class SberTests
         var service = new SberGigaChatOcrService(client, Key, Scope, modelId);
         try
         {
-            await service.RecognizeAsync("failure.png");
+            await service.RecognizeAsync("failure.png", new SberChatSettings(0.1));
             throw new Exception("Invalid API response was accepted.");
         }
         catch (InvalidOperationException ex)

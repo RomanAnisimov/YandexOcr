@@ -9,6 +9,7 @@ Directory.CreateDirectory(tempDirectory);
 try
 {
     Environment.CurrentDirectory = tempDirectory;
+    TestConfiguredDefaults();
     await TestQwenAsync("2", "qwen3.6-35b-a3b", "Qwen3.6Response.json", null);
     await TestQwenAsync("2", "qwen3.6-35b-a3b", "Qwen3.6Response.json", 20);
     await TestQwenAsync("3", "qwen4-35b-a3b", "Qwen4Response.json", null);
@@ -21,6 +22,7 @@ try
         await TestQwenAsync("3", "qwen4-35b-a3b", "Qwen4Response.json", null, reasoningEffort: effort);
         await TestQwenAsync("4", "glm-5.4", "Glm5.4Response.json", null, reasoningEffort: effort);
     }
+    await TestPerModelSettingsAsync();
     await TestQwenErrorAsync("qwen4-35b-a3b", "Qwen4Response.json");
     await TestQwenErrorAsync("glm-5.4", "Glm5.4Response.json");
     await TestReasoningErrorAsync();
@@ -48,7 +50,8 @@ static void Assert(bool condition, string message)
         throw new Exception(message);
 }
 
-static async Task TestQwenAsync(string choice, string modelId, string responseFile, int? topK, bool jpeg = false, string? reasoningEffort = null)
+static async Task TestQwenAsync(string choice, string modelId, string responseFile, int? topK, bool jpeg = false,
+    string? reasoningEffort = null, YandexChatSettings? settings = null)
 {
     var response = JsonSerializer.Serialize(new { choices = new[] { new { message = new { content = $"recognized text from {modelId}" } } } });
     var handler = new MockHandler(HttpStatusCode.OK, response);
@@ -60,9 +63,15 @@ static async Task TestQwenAsync(string choice, string modelId, string responseFi
     await File.WriteAllBytesAsync(imagePath, image);
     var selectedModel = QwenModelSelection.FromChoice(choice);
     Assert(selectedModel.ModelId == modelId, "Menu selected the wrong model.");
-    var temperature = modelId == "glm-5.4" ? 0.0 : 0.25;
-    var topP = modelId == "glm-5.4" ? 1.0 : 0.75;
-    var service = new YandexQwenOcrService(client, "folder", "test-key", selectedModel.ModelId, temperature, topP, topK, reasoningEffort, thinkingMode: null);
+    var temperature = settings?.Temperature ?? (modelId == "glm-5.4" ? 0.0 : 0.25);
+    var topP = settings?.TopP ?? (modelId == "glm-5.4" ? 1.0 : 0.75);
+    if (settings is not null)
+    {
+        topK = settings.TopK;
+        reasoningEffort = settings.ReasoningEffort;
+    }
+    settings ??= new YandexChatSettings(temperature, topP, topK, reasoningEffort);
+    var service = new YandexQwenOcrService(client, "folder", "test-key", selectedModel.ModelId, settings);
 
     Assert(await service.RecognizeAsync(imagePath) == $"recognized text from {modelId}", "Model response text changed.");
     Assert(await File.ReadAllTextAsync(responseFile) == response, "Qwen response was not saved.");
@@ -111,12 +120,60 @@ static async Task TestQwenAsync(string choice, string modelId, string responseFi
         == $"data:image/{(jpeg ? "jpeg" : "png")};base64,{Convert.ToBase64String(image)}", "Image encoding changed.");
 }
 
+static void TestConfiguredDefaults()
+{
+    using var config = JsonDocument.Parse(File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "appsettings.json")));
+    foreach (var model in new[] { "qwen3.6-35b-a3b", "qwen4-35b-a3b", "glm-5.4" })
+        Assert(YandexChatSettings.Load(config.RootElement, model) == new YandexChatSettings(0, 1, ReasoningEffort: "low"),
+            $"Default Yandex settings changed for {model}.");
+    foreach (var model in new[] { "GigaChat-2-Pro", "GigaChat-2-Max", "GigaChat-3-Ultra", "GigaChat-3-Pro" })
+        Assert(SberChatSettings.Load(config.RootElement, model) == new SberChatSettings(0.1),
+            $"Default Sber settings changed for {model}.");
+}
+
+static async Task TestPerModelSettingsAsync()
+{
+    using var config = JsonDocument.Parse("""
+        {"YandexModels":{
+          "qwen3.6-35b-a3b":{"Temperature":0.1,"TopP":0.4,"TopK":null,"ReasoningEffort":null},
+          "qwen4-35b-a3b":{"Temperature":0.3,"TopP":0.6,"TopK":7,"ReasoningEffort":"medium"},
+          "glm-5.4":{"Temperature":0.8,"TopP":0.9,"TopK":9,"ReasoningEffort":"high"}
+        }}
+        """);
+    foreach (var (choice, model, output, temperature, topP, topK, reasoning) in new[]
+    {
+        ("2", "qwen3.6-35b-a3b", "Qwen3.6Response.json", 0.1, 0.4, (int?)null, (string?)null),
+        ("3", "qwen4-35b-a3b", "Qwen4Response.json", 0.3, 0.6, (int?)7, "medium"),
+        ("4", "glm-5.4", "Glm5.4Response.json", 0.8, 0.9, (int?)9, "high")
+    })
+    {
+        var settings = YandexChatSettings.Load(config.RootElement, model);
+        Assert(settings.Temperature == temperature && settings.TopP == topP && settings.TopK == topK
+            && settings.ReasoningEffort == reasoning, $"Wrong settings loaded for {model}.");
+        await TestQwenAsync(choice, model, output, null, settings: settings);
+    }
+
+    foreach (var json in new[] { "{}", """{"YandexModels":{}}""", """{"YandexModels":{"glm-5.4":null}}""" })
+    {
+        using var missing = JsonDocument.Parse(json);
+        try
+        {
+            YandexChatSettings.Load(missing.RootElement, "glm-5.4");
+            throw new Exception("Missing Yandex model settings were accepted.");
+        }
+        catch (InvalidOperationException ex)
+        {
+            Assert(ex.Message.Contains("YandexModels:glm-5.4"), "Missing Yandex model error lacks its path.");
+        }
+    }
+}
+
 static async Task TestQwenErrorAsync(string modelId, string responseFile)
 {
     const string body = """{"error":{"message":"top_k unsupported"}}""";
     var handler = new MockHandler(HttpStatusCode.BadRequest, body);
     using var client = new HttpClient(handler);
-    var service = new YandexQwenOcrService(client, "folder", "test-key", modelId, 0, 1, 20);
+    var service = new YandexQwenOcrService(client, "folder", "test-key", modelId, new YandexChatSettings(0, 1, 20));
     var otherResponse = await File.ReadAllTextAsync(modelId == "glm-5.4" ? "Qwen4Response.json" : "Glm5.4Response.json");
     try
     {
@@ -143,7 +200,7 @@ static async Task TestReasoningErrorAsync()
     const string body = """{"error":{"message":"reasoning_effort unsupported"}}""";
     var handler = new MockHandler(HttpStatusCode.BadRequest, body);
     using var client = new HttpClient(handler);
-    var service = new YandexQwenOcrService(client, "folder", "test-key", "qwen4-35b-a3b", 0, 1, reasoningEffort: "high");
+    var service = new YandexQwenOcrService(client, "folder", "test-key", "qwen4-35b-a3b", new YandexChatSettings(0, 1, ReasoningEffort: "high"));
     try
     {
         await service.RecognizeAsync("test.png");
@@ -161,7 +218,7 @@ static async Task TestReasoningErrorAsync()
 static async Task TestResponseCollisionsAsync()
 {
     using var client = new HttpClient(new MockHandler(HttpStatusCode.OK, "{}"));
-    var service = new YandexQwenOcrService(client, "folder", "test-key", "qwen4-35b-a3b", 0, 1);
+    var service = new YandexQwenOcrService(client, "folder", "test-key", "qwen4-35b-a3b", new YandexChatSettings(0, 1));
     foreach (var name in new[] { "qwen3.6response.png", "QWEN4RESPONSE.png", "gLm5.4response.png" })
     {
         await File.WriteAllBytesAsync(name, new byte[] { 0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a });
@@ -190,7 +247,7 @@ static async Task TestResponseSecretAsync()
 {
     var handler = new MockHandler(HttpStatusCode.BadRequest, """{"error":"test-key"}""");
     using var client = new HttpClient(handler);
-    var service = new YandexQwenOcrService(client, "folder", "test-key", "qwen4-35b-a3b", 0, 1);
+    var service = new YandexQwenOcrService(client, "folder", "test-key", "qwen4-35b-a3b", new YandexChatSettings(0, 1));
     var previousResponse = await File.ReadAllTextAsync("Qwen4Response.json");
     try
     {
@@ -210,7 +267,7 @@ static async Task TestCancellationAsync()
     using var client = new HttpClient(handler);
     using var cancellation = new CancellationTokenSource();
     cancellation.Cancel();
-    var service = new YandexQwenOcrService(client, "folder", "test-key", "qwen4-35b-a3b", 0, 1);
+    var service = new YandexQwenOcrService(client, "folder", "test-key", "qwen4-35b-a3b", new YandexChatSettings(0, 1));
     try
     {
         await service.RecognizeAsync("test.png", cancellation.Token);
@@ -226,16 +283,16 @@ static void TestValidation()
 {
     using var client = new HttpClient(new MockHandler(HttpStatusCode.OK, "{}"));
     foreach (var value in new[] { -0.01, 1.01, double.NaN, double.NegativeInfinity, double.PositiveInfinity })
-        ExpectOutOfRange(() => new YandexQwenOcrService(client, "folder", "test-key", "qwen4-35b-a3b", value, 1), "temperature");
+        ExpectOutOfRange(() => new YandexQwenOcrService(client, "folder", "test-key", "qwen4-35b-a3b", new YandexChatSettings(value, 1)), "temperature");
     foreach (var value in new[] { -0.01, 1.01, double.NaN, double.NegativeInfinity, double.PositiveInfinity })
-        ExpectOutOfRange(() => new YandexQwenOcrService(client, "folder", "test-key", "qwen3.6-35b-a3b", 0, value), "topP");
+        ExpectOutOfRange(() => new YandexQwenOcrService(client, "folder", "test-key", "qwen3.6-35b-a3b", new YandexChatSettings(0, value)), "topP");
     foreach (var value in new[] { 0, -1, int.MinValue })
-        ExpectOutOfRange(() => new YandexQwenOcrService(client, "folder", "test-key", "qwen3.6-35b-a3b", 0, 1, value), "topK");
+        ExpectOutOfRange(() => new YandexQwenOcrService(client, "folder", "test-key", "qwen3.6-35b-a3b", new YandexChatSettings(0, 1, value)), "topK");
     foreach (var value in new[] { "", "none", "Low", " high ", "1" })
     {
         try
         {
-            _ = new YandexQwenOcrService(client, "folder", "test-key", "qwen3.6-35b-a3b", 0, 1, reasoningEffort: value);
+            _ = new YandexQwenOcrService(client, "folder", "test-key", "qwen3.6-35b-a3b", new YandexChatSettings(0, 1, ReasoningEffort: value));
             throw new Exception($"Expected reasoning effort validation failure: {value}");
         }
         catch (ArgumentException ex)
@@ -243,11 +300,11 @@ static void TestValidation()
             Assert(ex.ParamName == "reasoningEffort", "Unexpected invalid parameter.");
         }
     }
-    _ = new YandexQwenOcrService(client, "folder", "test-key", "qwen3.6-35b-a3b", 0, 0, 1);
-    _ = new YandexQwenOcrService(client, "folder", "test-key", "qwen4-35b-a3b", 1, 1, int.MaxValue);
+    _ = new YandexQwenOcrService(client, "folder", "test-key", "qwen3.6-35b-a3b", new YandexChatSettings(0, 0, 1));
+    _ = new YandexQwenOcrService(client, "folder", "test-key", "qwen4-35b-a3b", new YandexChatSettings(1, 1, int.MaxValue));
     try
     {
-        _ = new YandexQwenOcrService(client, "folder", "test-key", "unsupported", 0, 1);
+        _ = new YandexQwenOcrService(client, "folder", "test-key", "unsupported", new YandexChatSettings(0, 1));
         throw new Exception("Expected unsupported model rejection.");
     }
     catch (ArgumentException ex)
@@ -279,25 +336,25 @@ static void TestThinkingMode()
         {
             try
             {
-                _ = new YandexQwenOcrService(client, "folder", "test-key", model, 0, 1, thinkingMode: thinking);
+                _ = new YandexQwenOcrService(client, "folder", "test-key", model, new YandexChatSettings(0, 1, ThinkingMode: thinking));
                 throw new Exception($"Expected explicit thinking to be rejected for {model}.");
             }
             catch (ArgumentException ex)
             {
-                Assert(ex.Message.Contains("Qwen:ThinkingMode") && ex.Message.Contains(model)
+                Assert(ex.Message.Contains($"YandexModels:{model}:ThinkingMode")
                     && ex.Message.Contains("not verified"), "Missing model-specific thinking configuration error.");
             }
             foreach (var effort in new[] { "low", "medium", "high" })
             {
                 try
                 {
-                    _ = new YandexQwenOcrService(client, "folder", "test-key", model, 0, 1,
-                        reasoningEffort: effort, thinkingMode: thinking);
+                    _ = new YandexQwenOcrService(client, "folder", "test-key", model,
+                        new YandexChatSettings(0, 1, ReasoningEffort: effort, ThinkingMode: thinking));
                     throw new Exception("Expected conflicting reasoning configuration to be rejected.");
                 }
                 catch (ArgumentException ex)
                 {
-                    Assert(ex.Message.Contains("Qwen:ThinkingMode") && ex.Message.Contains("Qwen:ReasoningEffort")
+                    Assert(ex.Message.Contains($"YandexModels:{model}:ThinkingMode") && ex.Message.Contains($"YandexModels:{model}:ReasoningEffort")
                         && ex.Message.Contains("cannot both be set"), "Missing reasoning conflict error.");
                 }
             }
@@ -339,10 +396,13 @@ static async Task TestMenuAsync()
     await File.WriteAllTextAsync(Path.Combine(appDirectory, "Qwen4Response.png"), "not an image");
     await File.WriteAllTextAsync(Path.Combine(appDirectory, "image with spaces.png"), "not an image");
 
-    async Task<(string Output, string Error)> RunAsync(string qwen, string input, int expectedExitCode = 1, bool useSecrets = false)
+    async Task<(string Output, string Error)> RunAsync(string qwen, string input, int expectedExitCode = 1, bool useSecrets = false,
+        string? yandexModels = null, string? sberModels = null)
     {
+        yandexModels ??= $$"""{"qwen3.6-35b-a3b":{{qwen}},"qwen4-35b-a3b":{{qwen}},"glm-5.4":{{qwen}}}""";
+        sberModels ??= """{"GigaChat-2-Pro":{"Temperature":0.1},"GigaChat-2-Max":{"Temperature":0.1},"GigaChat-3-Ultra":{"Temperature":0.1},"GigaChat-3-Pro":{"Temperature":0.1}}""";
         await File.WriteAllTextAsync(Path.Combine(appDirectory, "appsettings.json"),
-            $$"""{"YandexOcr":{"ApiKey":""},"Qwen":{{qwen}}}""");
+            $$"""{"YandexOcr":{"ApiKey":""},"YandexModels":{{yandexModels}},"SberModels":{{sberModels}}}""");
         var start = new ProcessStartInfo("dotnet")
         {
             WorkingDirectory = appDirectory,
@@ -440,24 +500,58 @@ static async Task TestMenuAsync()
         Assert(result.Error.Contains("Unsupported image format") && !result.Error.Contains("Set Sber:"),
             "Sber User Secrets were not loaded independently of Yandex.");
     }
+    foreach (var (choice, model) in new[]
+    {
+        ("5", "GigaChat-2-Pro"), ("6", "GigaChat-2-Max"), ("7", "GigaChat-3-Ultra"), ("9", "GigaChat-3-Pro")
+    })
+    {
+        result = await RunAsync("{}", $"{choice}\nimage with spaces.png\n0\n", useSecrets: true,
+            sberModels: $$$"""{"{{{model}}}":{"Temperature":0.4}}""");
+        Assert(result.Error.Contains("Unsupported image format"), $"Selected Sber settings were not loaded for {model}.");
+        result = await RunAsync("{}", $"{choice}\nimage with spaces.png\n0\n", useSecrets: true, sberModels: "{}");
+        Assert(result.Error.Contains($"SberModels:{model}") && !result.Error.Contains("Unsupported image format"),
+            $"Missing Sber settings were not rejected for {model}.");
+        result = await RunAsync("{}", $"{choice}\nimage with spaces.png\n0\n", useSecrets: true,
+            sberModels: $$$"""{"{{{model}}}":{"Temperature":0}}""");
+        Assert(result.Error.Contains($"SberModels:{model}:Temperature") && !result.Error.Contains("Unsupported image format"),
+            $"Invalid Sber settings were not rejected for {model}.");
+    }
     await File.WriteAllTextAsync(Path.Combine(secretDirectory, "secrets.json"), """{"YandexOcr:ApiKey":"test-key"}""");
     result = await RunAsync("""{"Temperature":0.0,"TopP":1.0,"TopK":null}""", "1\nQwen4Response.png\n0\n", useSecrets: true);
     Assert(result.Error.Contains("collide"), "Yandex User Secrets were not loaded.");
 
+    foreach (var (choice, model, temperature) in new[]
+    {
+        ("2", "qwen3.6-35b-a3b", "0.1"), ("3", "qwen4-35b-a3b", "0.3"), ("4", "glm-5.4", "0.8")
+    })
+    {
+        result = await RunAsync("{}", $"{choice}\nQwen4Response.png\n0\n",
+            yandexModels: $$$"""{"{{{model}}}":{"Temperature":{{{temperature}}},"TopP":1,"TopK":null}}""");
+        Assert(result.Output.Contains($"Temperature: {temperature}") && result.Error.Contains("collide"),
+            $"Selected Yandex settings were not loaded for {model}.");
+        result = await RunAsync("{}", $"{choice}\nQwen4Response.png\n0\n", yandexModels: "{}");
+        Assert(result.Error.Contains($"YandexModels:{model}") && !result.Error.Contains("collide"),
+            $"Missing Yandex settings were not rejected for {model}.");
+    }
+    foreach (var value in new[] { "-0.1", "1.1", "1e999", "\"0.5\"", "null" })
+    {
+        result = await RunAsync($$"""{"Temperature":{{value}},"TopP":1,"TopK":null}""", "2\nQwen4Response.png\n0\n");
+        Assert(result.Error.Contains("YandexModels:qwen3.6-35b-a3b:Temperature"), $"Invalid Temperature accepted: {value}");
+    }
     foreach (var value in new[] { "-0.1", "1.1", "1e999", "\"0.5\"", "null" })
     {
         result = await RunAsync($$"""{"Temperature":0,"TopP":{{value}},"TopK":null}""", "2\nQwen4Response.png\n0\n");
-        Assert(result.Error.Contains("Qwen:TopP"), $"Invalid TopP accepted: {value}");
+        Assert(result.Error.Contains("YandexModels:qwen3.6-35b-a3b:TopP"), $"Invalid TopP accepted: {value}");
     }
     foreach (var value in new[] { "0", "-1", "1.5", "\"20\"", "2147483648", "true" })
     {
         result = await RunAsync($$"""{"Temperature":0,"TopP":1,"TopK":{{value}}}""", "2\nQwen4Response.png\n0\n");
-        Assert(result.Error.Contains("Qwen:TopK"), $"Invalid TopK accepted: {value}");
+        Assert(result.Error.Contains("YandexModels:qwen3.6-35b-a3b:TopK"), $"Invalid TopK accepted: {value}");
     }
     result = await RunAsync("""{"Temperature":0,"TopK":null}""", "2\nQwen4Response.png\n0\n");
-    Assert(result.Error.Contains("Qwen:TopP"), "Missing TopP accepted.");
+    Assert(result.Error.Contains("YandexModels:qwen3.6-35b-a3b:TopP"), "Missing TopP accepted.");
     result = await RunAsync("""{"Temperature":0,"TopP":1}""", "2\nQwen4Response.png\n0\n");
-    Assert(result.Error.Contains("Qwen:TopK"), "Missing TopK accepted.");
+    Assert(result.Error.Contains("YandexModels:qwen3.6-35b-a3b:TopK"), "Missing TopK accepted.");
     foreach (var effort in new[] { "low", "medium", "high" })
     {
         result = await RunAsync($$"""{"Temperature":0,"TopP":1,"TopK":null,"ReasoningEffort":"{{effort}}"}""", "2\nQwen4Response.png\n0\n");
@@ -470,11 +564,11 @@ static async Task TestMenuAsync()
     foreach (var value in new[] { "\"\"", "\"none\"", "\"LOW\"", "\" low \"", "0", "true", "[]", "{}" })
     {
         result = await RunAsync($$"""{"Temperature":0,"TopP":1,"TopK":null,"ReasoningEffort":{{value}}}""", "2\nQwen4Response.png\n0\n");
-        Assert(result.Error.Contains("Qwen:ReasoningEffort") && !result.Error.Contains("collide"),
+        Assert(result.Error.Contains("YandexModels:qwen3.6-35b-a3b:ReasoningEffort") && !result.Error.Contains("collide"),
             $"Invalid ReasoningEffort accepted: {value}");
     }
     result = await RunAsync("""{"Temperature":0,"TopP":1,"TopK":null,"ReasoningEffort":true}""", "1\nQwen4Response.png\n0\n");
-    Assert(result.Error.Contains("collide") && !result.Error.Contains("Qwen:ReasoningEffort"),
+    Assert(result.Error.Contains("collide") && !result.Error.Contains("ReasoningEffort"),
         "ReasoningEffort affected Vision.");
     result = await RunAsync("""{"Temperature":0,"TopP":1,"TopK":null,"ThinkingMode":null}""", "2\nQwen4Response.png\n0\n");
     Assert(result.Output.Contains("ThinkingMode: not set (API default)") && result.Error.Contains("collide"),
@@ -482,20 +576,20 @@ static async Task TestMenuAsync()
     foreach (var value in new[] { "\"true\"", "0", "[]", "{}" })
     {
         result = await RunAsync($$"""{"Temperature":0,"TopP":1,"TopK":null,"ThinkingMode":{{value}}}""", "2\nQwen4Response.png\n0\n");
-        Assert(result.Error.Contains("Qwen:ThinkingMode must be null, true, or false")
+        Assert(result.Error.Contains("YandexModels:qwen3.6-35b-a3b:ThinkingMode must be null, true, or false")
             && !result.Error.Contains("collide"), $"Invalid ThinkingMode accepted: {value}");
     }
     foreach (var value in new[] { "true", "false" })
     {
         result = await RunAsync($$"""{"Temperature":0,"TopP":1,"TopK":null,"ThinkingMode":{{value}}}""", "2\nQwen4Response.png\n0\n");
-        Assert(result.Error.Contains("Qwen:ThinkingMode") && result.Error.Contains("not verified")
+        Assert(result.Error.Contains("YandexModels:qwen3.6-35b-a3b:ThinkingMode") && result.Error.Contains("not verified")
             && !result.Error.Contains("collide"), $"Explicit ThinkingMode accepted: {value}");
         result = await RunAsync($$"""{"Temperature":0,"TopP":1,"TopK":null,"ThinkingMode":{{value}},"ReasoningEffort":"low"}""", "2\nQwen4Response.png\n0\n");
         Assert(result.Error.Contains("cannot both be set") && !result.Error.Contains("collide"),
             $"Conflicting settings accepted: {value}");
     }
     result = await RunAsync("""{"Temperature":0,"TopP":1,"TopK":null,"ThinkingMode":true}""", "1\nQwen4Response.png\n0\n");
-    Assert(result.Error.Contains("collide") && !result.Error.Contains("Qwen:ThinkingMode"),
+    Assert(result.Error.Contains("collide") && !result.Error.Contains("ThinkingMode"),
         "ThinkingMode affected Vision.");
 }
 
